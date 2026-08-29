@@ -1,0 +1,4 @@
+#!/bin/sh
+# WorkPilot Backend Sidecar Dev Placeholder
+echo "WorkPilot backend dev sidecar placeholder"
+exit 0

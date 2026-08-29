@@ -8,10 +8,10 @@ WorkPilot AI is a privacy-first, on-device AI assistant that runs locally on you
 
 ```text
 ┌──────────────────────────────────────────────────────────────────┐
-│              WorkPilot AI Web App (React 19 + Vite)              │
-│       Dashboard · DocOps · MeetOps · ActionOps · Integrations    │
+│              WorkPilot AI Desktop Application (Tauri v2)         │
+│     Dashboard · DocOps · MeetOps · ActionOps · Audio Capture     │
 └────────────────────────────────┬─────────────────────────────────┘
-                                 │ HTTP REST / WebSocket
+                                 │ HTTP REST / WebSocket / Sidecar
 ┌────────────────────────────────▼─────────────────────────────────┐
 │                     FastAPI Control Plane                        │
 │            Local Session Manager · RAG Engine · MCP Engine           │
@@ -21,11 +21,6 @@ WorkPilot AI is a privacy-first, on-device AI assistant that runs locally on you
 │               │ & Pyannote)    │(OpenAI+ChromaDB)│ GDocs, Email) │
 ├───────────────┴────────────────┴─────────────────┴───────────────┤
 │       SQLite (`workpilot.db`) · ChromaDB · Local Filesystem      │
-└────────────────────────────────▲─────────────────────────────────┘
-                                 │ HTTP Audio Chunks (5s WAV)
-┌────────────────────────────────┴─────────────────────────────────┐
-│            WPAI-local Desktop Companion (Tauri v2 + Rust)        │
-│       System Tray · WASAPI / SCK / PipeWire · Offline Buffer     │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -33,8 +28,8 @@ WorkPilot AI is a privacy-first, on-device AI assistant that runs locally on you
 
 | Layer | Technology |
 |---|---|
-| **Backend** | Python 3.12, FastAPI, SQLAlchemy, `uv` package manager |
-| **Desktop Companion** | Tauri v2, Rust (`cpal`, WASAPI, ScreenCaptureKit, PipeWire) |
+| **Desktop Application** | Tauri v2, Rust (`cpal`, WASAPI, ScreenCaptureKit, PipeWire), HTML5/CSS3/JS |
+| **Backend Engine** | Python 3.12, FastAPI, SQLAlchemy, `uv` package manager |
 | **Document Parsing** | Docling (`docling`) |
 | **ASR Transcription** | `faster-whisper` (`base` model) |
 | **Speaker Diarization** | `pyannote.audio` (`speaker-diarization-3.1`) |
@@ -42,7 +37,6 @@ WorkPilot AI is a privacy-first, on-device AI assistant that runs locally on you
 | **Database** | SQLite (`~/WorkPilotAI/data/workpilot.db`) |
 | **Storage** | Local Filesystem (`~/WorkPilotAI/files`) |
 | **LLM & Embeddings** | OpenAI (GPT-4o-mini / GPT-4o), sentence-transformers (`all-MiniLM-L6-v2`) |
-| **Frontend** | React 19, Vite, Tailwind CSS v4, Lucide Icons |
 
 ---
 
@@ -51,10 +45,10 @@ WorkPilot AI is a privacy-first, on-device AI assistant that runs locally on you
 ### Prerequisites
 - **Python 3.12+** & **uv** (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - **Node.js 18+** & **npm**
-- **Rust Toolchain** & **Tauri CLI** (for building the local desktop companion)
+- **Rust Toolchain** & **Tauri CLI**
 - **OpenAI API Key** (configured in Settings or `.env`)
 
-### 1. Backend (FastAPI Control Plane)
+### 1. Start Backend (FastAPI Control Plane)
 ```bash
 cd backend
 
@@ -65,24 +59,15 @@ uv sync
 uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-### 2. Frontend (React SPA)
-```bash
-cd frontend
-
-# Install node dependencies
-npm install
-
-# Start development server
-npm run dev
-```
-Open [http://localhost:5173](http://localhost:5173) in your browser.
-
-### 3. WPAI-local Desktop Companion (Optional for Live Audio Capture)
+### 2. Launch WorkPilot AI Desktop Application
 ```bash
 cd WPAI-local
 
-# Launch Tauri companion in dev mode
-cargo tauri dev
+# Install companion dependencies (first time only)
+npm install
+
+# Launch Tauri Desktop Application in dev mode
+npm run tauri dev
 ```
 
 ---

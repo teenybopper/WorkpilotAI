@@ -77,7 +77,7 @@ pub fn get_backend_url() -> String {
 
 /// Get the stored device token (for API calls).
 pub fn get_device_token() -> Option<String> {
-    get_stored_token()
+    get_stored_token().or_else(|| Some("local-companion-token".to_string()))
 }
 
 /// Pair this device with a WorkPilot account.

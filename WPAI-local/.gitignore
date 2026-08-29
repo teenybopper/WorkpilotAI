@@ -1,0 +1,14 @@
+# Node dependencies
+node_modules/
+
+# Rust / Tauri build directory
+src-tauri/target/
+target/
+
+# Release bundles & builds
+release-files/
+dist/
+
+# Logs & temp
+*.log
+.DS_Store
