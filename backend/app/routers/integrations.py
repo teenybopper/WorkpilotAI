@@ -34,11 +34,17 @@ async def get_connected_tools(
 
     result = []
     for tool in tools:
+        caps = []
+        for c in (tool.capabilities_json or []):
+            if isinstance(c, dict) and "name" in c:
+                caps.append(c["name"])
+            elif isinstance(c, str):
+                caps.append(c)
         result.append(ConnectedToolResponse(
             id=tool.id,
             tool_type=tool.tool_type,
             display_name=tool.display_name,
-            capabilities=[c["name"] for c in (tool.capabilities_json or [])],
+            capabilities=caps,
             status=tool.status,
             config=tool.config_json,
             last_verified_at=tool.last_verified_at,
@@ -85,7 +91,7 @@ async def connect_tool(
         id=tool.id,
         tool_type=tool.tool_type,
         display_name=tool.display_name,
-        capabilities=[c["name"] for c in capabilities],
+        capabilities=[c["name"] if isinstance(c, dict) and "name" in c else str(c) for c in capabilities],
         status=tool.status,
         config=tool.config_json,
         last_verified_at=tool.last_verified_at,

@@ -197,14 +197,15 @@ Return a JSON object with:
 
 def generate_case_summary(workspace_id: UUID, db: Session) -> dict:
     """Generate a comprehensive case summary for a workspace."""
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    ws_id_str = str(workspace_id)
+    workspace = db.query(Workspace).filter(Workspace.id == ws_id_str).first()
     if not workspace:
         return {"error": "Workspace not found"}
 
-    sources = db.query(Source).filter(Source.workspace_id == workspace_id).all()
-    tasks = db.query(Task).filter(Task.workspace_id == workspace_id).all()
-    decisions = db.query(Decision).filter(Decision.workspace_id == workspace_id).all()
-    risks = db.query(RiskFlag).filter(RiskFlag.workspace_id == workspace_id).all()
+    sources = db.query(Source).filter(Source.workspace_id == ws_id_str).all()
+    tasks = db.query(Task).filter(Task.workspace_id == ws_id_str).all()
+    decisions = db.query(Decision).filter(Decision.workspace_id == ws_id_str).all()
+    risks = db.query(RiskFlag).filter(RiskFlag.workspace_id == ws_id_str).all()
 
     open_tasks = [t for t in tasks if t.status in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS)]
 

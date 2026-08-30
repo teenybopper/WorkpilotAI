@@ -22,8 +22,13 @@ let state = {
   showWorkspaceDropdown: false,
   showCreateWorkspaceModal: false,
   showSettingsModal: false,
+  showMcpConnectModal: false,
+  showInspectPayloadModal: false,
+  selectedMcpTool: null,
+  selectedActionPlan: null,
   backendOnline: false,
   loading: false,
+  mcpLoading: false,
   error: null,
   successMsg: null,
 
@@ -31,9 +36,20 @@ let state = {
   ragQuery: '',
   ragResults: null,
   ragLoading: false,
+  caseSummary: null,
+  caseSummaryLoading: false,
+  extractingDocId: null,
+
+  // ActionOps Planning & Governance
+  actionPlans: [],
+  actionPlansLoading: false,
 
   // Global Settings
   globalSettings: null,
+
+  // MCP Integrations
+  availableMcpTools: [],
+  connectedMcpTools: [],
 };
 
 // ── Theme Management ──────────────────────────────────────────────────────
@@ -98,6 +114,11 @@ async function apiFetch(endpoint, options = {}) {
   }
 }
 
+function hasOpenAiKey() {
+  const key = state.globalSettings?.api_keys?.openai_api_key;
+  return Boolean(key && String(key).trim().length > 0);
+}
+
 // ── Data Fetching ───────────────────────────────────────────────────────
 
 async function loadWorkspaces() {
@@ -142,7 +163,6 @@ async function loadWorkspaceDetail(workspaceId) {
   if (!workspaceId) return;
   try {
     state.loading = true;
-    state.error = null;
     let detail;
     try {
       detail = await apiFetch(`/api/workspaces/${workspaceId}`);
@@ -168,6 +188,7 @@ async function loadWorkspaceDetail(workspaceId) {
       };
     }
     state.activeWorkspaceDetail = detail;
+    await loadActionPlans(workspaceId);
   } catch (e) {
     console.error('Could not load workspace detail:', e);
   } finally {
@@ -181,6 +202,7 @@ function selectWorkspace(workspaceId) {
   localStorage.setItem('wpai_active_workspace', workspaceId);
   state.showWorkspaceDropdown = false;
   state.error = null;
+  state.caseSummary = null;
   loadWorkspaceDetail(workspaceId);
 }
 
@@ -244,12 +266,209 @@ async function saveGlobalSettings(openaiKey, hfToken) {
       }),
     });
     state.successMsg = 'Settings saved successfully!';
+    state.error = null;
     await loadGlobalSettings();
     setTimeout(() => { state.successMsg = null; render(); }, 3000);
   } catch (e) {
     state.error = `Failed to save settings: ${e.message}`;
   }
   render();
+}
+
+// ── Cross-Source Case Summary ─────────────────────────────────────────────
+
+async function generateCaseSummary() {
+  if (!state.activeWorkspaceId) return;
+
+  if (!hasOpenAiKey()) {
+    state.error = 'OpenAI API Key not configured. Please add your OpenAI API Key in Settings to generate cross-source case summaries.';
+    render();
+    return;
+  }
+
+  try {
+    state.caseSummaryLoading = true;
+    state.error = null;
+    const res = await apiFetch(`/api/workspaces/${state.activeWorkspaceId}/case-summary`);
+    state.caseSummary = res;
+    state.successMsg = 'Cross-source case summary synthesized successfully!';
+    setTimeout(() => { state.successMsg = null; render(); }, 3000);
+  } catch (e) {
+    state.error = `Case Summary Error: ${e.message}`;
+  } finally {
+    state.caseSummaryLoading = false;
+    render();
+  }
+}
+
+// ── MCP Integrations Hub ──────────────────────────────────────────────────
+
+async function loadMcpIntegrations() {
+  try {
+    const [available, connected] = await Promise.all([
+      apiFetch('/api/integrations/available-tools').catch(() => []),
+      apiFetch('/api/integrations/connected').catch(() => []),
+    ]);
+    state.availableMcpTools = Array.isArray(available) ? available : [];
+    state.connectedMcpTools = Array.isArray(connected) ? connected : [];
+  } catch (e) {
+    console.warn('Failed to load MCP integrations:', e);
+  }
+  if (state.view === 'actionops') render();
+}
+
+function openMcpConnectModal(toolType) {
+  const tool = state.availableMcpTools.find(t => t.tool_type === toolType) || {
+    tool_type: toolType,
+    display_name: toolType.toUpperCase(),
+    description: '',
+    config_fields: []
+  };
+  const existing = state.connectedMcpTools.find(t => t.tool_type === toolType);
+  state.selectedMcpTool = { ...tool, existingConfig: existing?.config || {} };
+  state.showMcpConnectModal = true;
+  render();
+}
+
+function closeMcpConnectModal() {
+  state.showMcpConnectModal = false;
+  state.selectedMcpTool = null;
+  render();
+}
+
+async function connectMcpTool(toolType, displayName, config, authConfig) {
+  try {
+    state.mcpLoading = true;
+    await apiFetch('/api/integrations/connect', {
+      method: 'POST',
+      body: JSON.stringify({
+        tool_type: toolType,
+        display_name: displayName,
+        config: config || {},
+        auth_config: authConfig || undefined,
+      }),
+    });
+    state.successMsg = `Successfully connected to ${displayName}!`;
+    state.showMcpConnectModal = false;
+    state.selectedMcpTool = null;
+    await loadMcpIntegrations();
+    setTimeout(() => { state.successMsg = null; render(); }, 3000);
+  } catch (e) {
+    state.error = `MCP Connection Failed: ${e.message}`;
+  } finally {
+    state.mcpLoading = false;
+    render();
+  }
+}
+
+async function disconnectMcpTool(toolId, toolName) {
+  try {
+    state.mcpLoading = true;
+    await apiFetch(`/api/integrations/${toolId}`, { method: 'DELETE' });
+    state.successMsg = `Disconnected ${toolName || 'tool'}.`;
+    await loadMcpIntegrations();
+    setTimeout(() => { state.successMsg = null; render(); }, 3000);
+  } catch (e) {
+    state.error = `Failed to disconnect: ${e.message}`;
+  } finally {
+    state.mcpLoading = false;
+    render();
+  }
+}
+
+// ── ActionOps 3-Stage Governance & Planning ───────────────────────────────
+
+async function loadActionPlans(workspaceId = state.activeWorkspaceId) {
+  if (!workspaceId) return;
+  try {
+    const plans = await apiFetch(`/api/actions?workspace_id=${workspaceId}`);
+    state.actionPlans = Array.isArray(plans) ? plans : [];
+  } catch (e) {
+    state.actionPlans = [];
+  }
+}
+
+async function generateActionPlans() {
+  if (!state.activeWorkspaceId) return;
+
+  if (!hasOpenAiKey()) {
+    state.error = 'OpenAI API Key not found! Please configure your OpenAI API Key in Settings to plan agentic actions.';
+    render();
+    return;
+  }
+
+  try {
+    state.actionPlansLoading = true;
+    state.error = null;
+    const plans = await apiFetch('/api/actions/plan', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspace_id: state.activeWorkspaceId,
+        scope: 'all',
+      }),
+    });
+    state.actionPlans = Array.isArray(plans) ? plans : [];
+    state.successMsg = `Generated ${state.actionPlans.length} actionable plans from workspace evidence!`;
+    setTimeout(() => { state.successMsg = null; render(); }, 3000);
+  } catch (e) {
+    state.error = `Action Planning Error: ${e.message}`;
+  } finally {
+    state.actionPlansLoading = false;
+    render();
+  }
+}
+
+function openInspectPayloadModal(actionId) {
+  const plan = state.actionPlans.find(p => p.id === actionId);
+  if (plan) {
+    state.selectedActionPlan = plan;
+    state.showInspectPayloadModal = true;
+    render();
+  }
+}
+
+function closeInspectPayloadModal() {
+  state.showInspectPayloadModal = false;
+  state.selectedActionPlan = null;
+  render();
+}
+
+async function approveAndExecuteAction(actionId) {
+  try {
+    state.loading = true;
+    // 1. Approve
+    await apiFetch(`/api/actions/${actionId}/approve`, { method: 'POST' });
+    // 2. Execute
+    const execResult = await apiFetch(`/api/actions/${actionId}/execute`, { method: 'POST' });
+    state.successMsg = `Action successfully executed via MCP! (${execResult.status || 'Done'})`;
+    closeInspectPayloadModal();
+    await loadActionPlans();
+    setTimeout(() => { state.successMsg = null; render(); }, 4000);
+  } catch (e) {
+    state.error = `Action Execution Failed: ${e.message}`;
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+async function rejectAction(actionId, reason = 'Rejected by user') {
+  try {
+    state.loading = true;
+    await apiFetch(`/api/actions/${actionId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    state.successMsg = 'Action plan rejected.';
+    closeInspectPayloadModal();
+    await loadActionPlans();
+    setTimeout(() => { state.successMsg = null; render(); }, 3000);
+  } catch (e) {
+    state.error = `Rejection Failed: ${e.message}`;
+  } finally {
+    state.loading = false;
+    render();
+  }
 }
 
 // ── Audio & Session Controls ──────────────────────────────────────────────
@@ -310,13 +529,19 @@ async function startListening() {
     render();
     return;
   }
+
+  if (!hasOpenAiKey()) {
+    state.error = 'OpenAI API key is not configured. Audio will be captured & transcribed locally via Whisper, but AI Action extraction & summary require an OpenAI key.';
+  } else {
+    state.error = null;
+  }
+
   try {
     const result = await invoke('start_listening', {
       workspaceId: state.activeWorkspaceId,
       title: `Live Session - ${new Date().toLocaleTimeString()}`,
     });
     state.sessionStatus = result;
-    state.error = null;
     startStatusPolling();
   } catch (e) {
     state.error = String(e);
@@ -329,8 +554,14 @@ async function stopListening() {
   try {
     const result = await invoke('stop_listening');
     state.sessionStatus = { status: 'processing', chunks_sent: result?.chunks_sent || 0 };
-    state.successMsg = '🎙 Session finalized! Processing transcription & extracting insights...';
-    state.error = null;
+    
+    if (!hasOpenAiKey()) {
+      state.error = 'OpenAI API Key not found! Audio recorded & transcribed, but please configure your OpenAI API Key in Settings to extract action items.';
+      state.successMsg = null;
+    } else {
+      state.successMsg = '🎙 Session finalized! Processing transcription & extracting insights...';
+      state.error = null;
+    }
     render();
 
     if (state.activeWorkspaceId) {
@@ -343,8 +574,10 @@ async function stopListening() {
         if (currentMeetingCount > initialMeetingCount || retries >= 15) {
           clearInterval(pollMeetingResult);
           state.sessionStatus = { status: 'idle', chunks_sent: 0 };
-          state.successMsg = '✅ Meeting audio transcribed and indexed into workspace!';
-          setTimeout(() => { state.successMsg = null; render(); }, 4000);
+          if (hasOpenAiKey()) {
+            state.successMsg = '✅ Meeting audio transcribed and indexed into workspace!';
+            setTimeout(() => { state.successMsg = null; render(); }, 4000);
+          }
           render();
         }
       }, 2000);
@@ -367,15 +600,19 @@ async function handleDocumentUpload(file) {
   }
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('workspace_id', state.activeWorkspaceId);
 
   try {
     state.loading = true;
     state.error = null;
-    const res = await fetch(`${BACKEND_URL}/api/documents/upload?workspace_id=${state.activeWorkspaceId}`, {
+    const res = await fetch(`${BACKEND_URL}/api/documents/upload`, {
       method: 'POST',
       body: formData,
     });
-    if (!res.ok) throw new Error('Document upload failed');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `Upload failed with status ${res.status}`);
+    }
     state.successMsg = `Document "${file.name}" uploaded and parsed!`;
     await loadWorkspaceDetail(state.activeWorkspaceId);
     setTimeout(() => { state.successMsg = null; render(); }, 3000);
@@ -383,6 +620,25 @@ async function handleDocumentUpload(file) {
     state.error = `Document Upload Error: ${e.message}`;
   } finally {
     state.loading = false;
+    render();
+  }
+}
+
+async function extractDocumentEntities(sourceId) {
+  try {
+    state.extractingDocId = sourceId;
+    state.error = null;
+    const res = await apiFetch('/api/documents/extract', {
+      method: 'POST',
+      body: JSON.stringify({ source_id: sourceId }),
+    });
+    state.successMsg = `Docling Extraction Complete: ${res.extracted_chars || 0} chars, ${res.entities_found || 0} entities indexed!`;
+    await loadWorkspaceDetail(state.activeWorkspaceId);
+    setTimeout(() => { state.successMsg = null; render(); }, 4000);
+  } catch (e) {
+    state.error = `Docling Extraction Error: ${e.message}`;
+  } finally {
+    state.extractingDocId = null;
     render();
   }
 }
@@ -397,16 +653,20 @@ async function handleMeetingUpload(file) {
   }
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('workspace_id', state.activeWorkspaceId);
   formData.append('title', file.name.replace(/\.[^/.]+$/, ''));
 
   try {
     state.loading = true;
     state.error = null;
-    const res = await fetch(`${BACKEND_URL}/api/meetings/upload?workspace_id=${state.activeWorkspaceId}`, {
+    const res = await fetch(`${BACKEND_URL}/api/meetings/upload`, {
       method: 'POST',
       body: formData,
     });
-    if (!res.ok) throw new Error('Meeting upload failed');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `Upload failed with status ${res.status}`);
+    }
     state.successMsg = `Meeting recording "${file.name}" uploaded for transcription!`;
     await loadWorkspaceDetail(state.activeWorkspaceId);
     setTimeout(() => { state.successMsg = null; render(); }, 3000);
@@ -420,8 +680,16 @@ async function handleMeetingUpload(file) {
 
 async function executeRagQuery() {
   if (!state.ragQuery.trim() || !state.activeWorkspaceId) return;
+
+  if (!hasOpenAiKey()) {
+    state.error = 'OpenAI API key not configured. Please add your OpenAI API Key in Settings to run AI semantic search and Q&A.';
+    render();
+    return;
+  }
+
   try {
     state.ragLoading = true;
+    state.error = null;
     const res = await apiFetch('/api/workspaces/query', {
       method: 'POST',
       body: JSON.stringify({
@@ -443,9 +711,11 @@ async function executeRagQuery() {
 
 async function init() {
   applyTheme(currentTheme);
+  render();
   await initAudioAndSession();
   await loadGlobalSettings();
   await loadWorkspaces();
+  await loadMcpIntegrations();
 }
 
 // ── SVG Icons ─────────────────────────────────────────────────────────────
@@ -487,6 +757,10 @@ function setView(viewName) {
   state.view = viewName;
   state.error = null;
   state.successMsg = null;
+  if (viewName === 'actionops') {
+    loadMcpIntegrations();
+    loadActionPlans();
+  }
   render();
 }
 
@@ -554,38 +828,12 @@ function renderHeader() {
   `;
 }
 
-function renderWorkspaceOnboarding() {
-  const logoSrc = currentTheme === 'dark' ? 'logo-w-dark.svg' : 'logo-w-light.svg';
-  return `
-    <div class="container" style="max-width:600px;text-align:center;padding-top:60px;">
-      <img src="${logoSrc}" style="width:64px;height:64px;margin:0 auto 16px auto;display:block;" alt="WorkPilot AI" />
-      <h1 style="font-size:2rem;margin-bottom:8px;">Welcome to WorkPilot AI</h1>
-      <p style="color:var(--text-secondary);margin-bottom:28px;">Privacy-first, local agentic work platform. Create a workspace to organize your documents, meeting notes, and AI actions.</p>
-
-      <div class="app-card" style="padding:28px;text-align:left;">
-        <h3 style="font-size:1.2rem;margin-bottom:12px;">Create your first Workspace</h3>
-        <div class="form-group">
-          <label>Workspace Name</label>
-          <input id="onboard-ws-name" type="text" placeholder="e.g. Q3 Product Launch" />
-        </div>
-        <div class="form-group">
-          <label>Description (Optional)</label>
-          <input id="onboard-ws-desc" type="text" placeholder="e.g. Client meetings, specs, and action items" />
-        </div>
-        <button class="btn-primary" onclick="
-          const name = document.getElementById('onboard-ws-name').value;
-          const desc = document.getElementById('onboard-ws-desc').value;
-          createWorkspace(name, desc);
-        ">Create Workspace</button>
-      </div>
-    </div>
-  `;
-}
-
 function renderDashboard() {
+  const detail = state.activeWorkspaceDetail;
   const isListening = state.sessionStatus?.status === 'listening';
   const isProcessing = state.sessionStatus?.status === 'processing';
-  const logoSrc = currentTheme === 'dark' ? 'logo-w-dark.svg' : 'logo-w-light.svg';
+  const sources = detail?.sources || [];
+  const summary = state.caseSummary;
 
   return `
     <div class="container">
@@ -595,6 +843,9 @@ function renderDashboard() {
           <p style="color:var(--text-secondary);font-size:12px;">${detail?.description || 'Active workspace overview and quick actions'}</p>
         </div>
         <div style="display:flex;gap:10px;">
+          <button class="btn-secondary" onclick="generateCaseSummary()">
+            ${state.caseSummaryLoading ? '⏳ Synthesizing...' : '✨ Generate Case Summary'}
+          </button>
           <button class="btn-secondary" onclick="state.view = 'docops'; render();">+ Upload Document</button>
           <button class="btn-secondary" onclick="state.view = 'meetops'; render();">+ Upload Meeting</button>
         </div>
@@ -604,11 +855,11 @@ function renderDashboard() {
       <div class="grid-4" style="margin-bottom:24px;">
         <div class="stat-card">
           <span class="stat-label">Total Documents</span>
-          <span class="stat-value">${detail?.document_count || 0}</span>
+          <span class="stat-value">${detail?.document_count || sources.filter(s => s.source_type === 'document').length}</span>
         </div>
         <div class="stat-card">
-          <span class="stat-label">Meetings</span>
-          <span class="stat-value">${detail?.meeting_count || 0}</span>
+          <span class="stat-label">Meetings & Recordings</span>
+          <span class="stat-value">${detail?.meeting_count || sources.filter(s => s.source_type === 'meeting').length}</span>
         </div>
         <div class="stat-card">
           <span class="stat-label">Pending Tasks</span>
@@ -619,6 +870,38 @@ function renderDashboard() {
           <span class="stat-value" style="color:${(detail?.risk_flags?.length || 0) > 0 ? 'var(--accent-red)' : 'var(--text-primary)'};">${detail?.risk_flags?.length || 0}</span>
         </div>
       </div>
+
+      <!-- Cross-Source Case Summary Section -->
+      ${summary ? `
+        <div class="app-card" style="margin-bottom:24px;border:1px solid var(--accent-emerald-border);background-color:var(--bg-secondary);">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-size:1.3rem;">🧠</span>
+              <h3 style="font-size:1.15rem;">Cross-Source Workspace Synthesis</h3>
+            </div>
+            <span class="badge badge-emerald">AI Case Brief</span>
+          </div>
+          <p style="font-size:13px;line-height:1.6;color:var(--text-primary);margin-bottom:14px;white-space:pre-wrap;">${summary.summary || 'Workspace case summary synthesized.'}</p>
+          
+          ${summary.key_findings && summary.key_findings.length > 0 ? `
+            <div style="margin-bottom:12px;">
+              <span style="font-weight:600;font-size:12px;color:var(--text-secondary);display:block;margin-bottom:6px;">Key Findings:</span>
+              <ul style="padding-left:20px;font-size:12px;color:var(--text-primary);line-height:1.5;">
+                ${summary.key_findings.map(f => `<li>${f}</li>`).join('')}
+              </ul>
+            </div>
+          ` : ''}
+
+          ${summary.conflicts && summary.conflicts.length > 0 ? `
+            <div style="padding:10px 12px;background-color:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.25);border-radius:10px;margin-top:10px;">
+              <span style="font-weight:600;font-size:12px;color:var(--accent-red);display:block;margin-bottom:4px;">⚠️ Detected Cross-Source Conflicts:</span>
+              <ul style="padding-left:20px;font-size:11px;color:var(--accent-red);line-height:1.4;">
+                ${summary.conflicts.map(c => `<li>${c}</li>`).join('')}
+              </ul>
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
 
       <!-- Live Audio Recording Widget -->
       <div class="app-card ${isListening ? 'status-active' : ''}" style="margin-bottom:24px;">
@@ -646,23 +929,37 @@ function renderDashboard() {
 
       <!-- Recent Sources Feed -->
       <div class="app-card">
-        <h3 style="font-size:1.2rem;margin-bottom:14px;">Workspace Files & Sources</h3>
-        ${!detail?.sources || detail.sources.length === 0 ? `
-          <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:20px;">No documents or meeting recordings added to this workspace yet.</p>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+          <h3 style="font-size:1.2rem;">Workspace Files & Sources (${sources.length})</h3>
+          <span style="font-size:12px;color:var(--text-muted);">All captured recordings & uploaded documents</span>
+        </div>
+        ${sources.length === 0 ? `
+          <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:24px;">No documents or meeting recordings added to this workspace yet.</p>
         ` : `
           <div style="display:flex;flex-direction:column;gap:10px;">
-            ${detail.sources.map(s => `
-              <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background-color:var(--bg-secondary);border-radius:10px;">
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <span>${s.source_type === 'document' ? '📄' : '🎙'}</span>
-                  <div>
-                    <div style="font-weight:600;font-size:13px;">${s.title || s.file_path}</div>
-                    <div style="font-size:11px;color:var(--text-muted);">${s.source_type.toUpperCase()} · ${new Date(s.created_at).toLocaleDateString()}</div>
+            ${sources.map(s => {
+              const isMeeting = s.source_type === 'meeting';
+              const icon = isMeeting ? '🎙' : '📄';
+              const name = s.filename || s.title || (isMeeting ? 'Meeting Recording' : 'Document');
+              const dateStr = s.created_at ? new Date(s.created_at).toLocaleString() : 'Recent';
+              const sizeStr = s.file_size ? `${(s.file_size / 1024).toFixed(0)} KB` : '';
+              const statusBadgeClass = s.status === 'ready' || s.status === 'parsed' ? 'badge-emerald' : s.status === 'failed' ? 'badge-red' : 'badge-amber';
+
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background-color:var(--bg-secondary);border-radius:10px;">
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <span style="font-size:1.3rem;">${icon}</span>
+                    <div>
+                      <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${name}</div>
+                      <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
+                        ${s.source_type.toUpperCase()} · ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}
+                      </div>
+                    </div>
                   </div>
+                  <span class="badge ${statusBadgeClass}">${s.status ? s.status.toUpperCase() : 'READY'}</span>
                 </div>
-                <span class="badge badge-emerald">${s.status || 'Parsed'}</span>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `}
       </div>
@@ -679,7 +976,7 @@ function renderDocOps() {
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
         <div>
           <h1 style="font-size:1.8rem;">DocOps — Document Intelligence</h1>
-          <p style="color:var(--text-secondary);font-size:12px;">Upload documents (PDF, DOCX, PPTX), extract entities, and run RAG search across workspace docs</p>
+          <p style="color:var(--text-secondary);font-size:12px;">Upload documents (PDF, DOCX, PPTX), extract entities with Docling, and run RAG search across workspace docs</p>
         </div>
       </div>
 
@@ -721,12 +1018,30 @@ function renderDocOps() {
             <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:20px;">No documents in this workspace yet.</p>
           ` : `
             <div style="display:flex;flex-direction:column;gap:10px;max-height:300px;overflow-y:auto;">
-              ${docs.map(d => `
-                <div style="padding:10px 12px;background-color:var(--bg-secondary);border-radius:10px;">
-                  <div style="font-weight:600;font-size:13px;">${d.title || d.file_path}</div>
-                  <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Added ${new Date(d.created_at).toLocaleDateString()}</div>
-                </div>
-              `).join('')}
+              ${docs.map(d => {
+                const name = d.filename || d.title || 'Document';
+                const dateStr = d.created_at ? new Date(d.created_at).toLocaleString() : 'Recent';
+                const sizeStr = d.file_size ? `${(d.file_size / 1024).toFixed(0)} KB` : '';
+                const isExtracting = state.extractingDocId === d.id;
+                const statusBadgeClass = d.status === 'ready' || d.status === 'parsed' ? 'badge-emerald' : d.status === 'failed' ? 'badge-red' : 'badge-amber';
+                return `
+                  <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;background-color:var(--bg-secondary);border-radius:10px;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      <span>📄</span>
+                      <div>
+                        <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${name}</div>
+                        <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Added ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}</div>
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <button class="btn-secondary" style="padding:3px 8px;font-size:11px;width:auto;" onclick="extractDocumentEntities('${d.id}')" ${isExtracting ? 'disabled' : ''}>
+                        ${isExtracting ? '⏳ Extracting...' : '🔍 Parse Docling'}
+                      </button>
+                      <span class="badge ${statusBadgeClass}">${d.status ? d.status.toUpperCase() : 'READY'}</span>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
             </div>
           `}
         </div>
@@ -767,12 +1082,16 @@ function renderMeetOps() {
           <h3 style="font-size:1.1rem;margin-bottom:12px;">Meeting Highlights</h3>
           <div style="display:flex;flex-direction:column;gap:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span style="font-size:13px;color:var(--text-secondary);">Processed Meetings:</span>
+              <span style="font-size:13px;color:var(--text-secondary);">Total Recorded & Uploaded Meetings:</span>
               <span style="font-weight:600;">${meetings.length}</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <span style="font-size:13px;color:var(--text-secondary);">Decisions Recorded:</span>
               <span style="font-weight:600;">${detail?.decisions?.length || 0}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-size:13px;color:var(--text-secondary);">Action Tasks:</span>
+              <span style="font-weight:600;">${detail?.tasks?.length || 0}</span>
             </div>
           </div>
         </div>
@@ -780,20 +1099,35 @@ function renderMeetOps() {
 
       <!-- Meetings List -->
       <div class="app-card">
-        <h3 style="font-size:1.2rem;margin-bottom:14px;">Recorded Meetings</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+          <h3 style="font-size:1.2rem;">All Recorded & Uploaded Meetings (${meetings.length})</h3>
+          <span style="font-size:12px;color:var(--text-muted);">Includes desktop live recordings & audio files</span>
+        </div>
         ${meetings.length === 0 ? `
-          <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:20px;">No meeting recordings in this workspace yet.</p>
+          <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:24px;">No meeting recordings in this workspace yet. Start a live recording above or upload an audio file.</p>
         ` : `
           <div style="display:flex;flex-direction:column;gap:10px;">
-            ${meetings.map(m => `
-              <div style="padding:12px 14px;background-color:var(--bg-secondary);border-radius:12px;display:flex;align-items:center;justify-content:space-between;">
-                <div>
-                  <div style="font-weight:600;font-size:13px;">${m.title || 'Meeting Session'}</div>
-                  <div style="font-size:11px;color:var(--text-muted);">${new Date(m.created_at).toLocaleString()}</div>
+            ${meetings.map(m => {
+              const name = m.filename || m.title || 'Meeting Session';
+              const dateStr = m.created_at ? new Date(m.created_at).toLocaleString() : 'Recent';
+              const sizeStr = m.file_size ? `${(m.file_size / 1024).toFixed(0)} KB` : '';
+              const statusBadgeClass = m.status === 'ready' || m.status === 'completed' ? 'badge-emerald' : m.status === 'failed' ? 'badge-red' : 'badge-amber';
+
+              return `
+                <div style="padding:12px 14px;background-color:var(--bg-secondary);border-radius:12px;display:flex;align-items:center;justify-content:space-between;">
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <span style="font-size:1.3rem;">🎙</span>
+                    <div>
+                      <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${name}</div>
+                      <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
+                        ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <span class="badge ${statusBadgeClass}">${m.status ? m.status.toUpperCase() : 'READY'}</span>
                 </div>
-                <span class="badge badge-emerald">Transcribed</span>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `}
       </div>
@@ -805,35 +1139,193 @@ function renderActionOps() {
   const detail = state.activeWorkspaceDetail;
   const tasks = detail?.tasks || [];
   const decisions = detail?.decisions || [];
+  const plans = state.actionPlans || [];
+  const connected = state.connectedMcpTools || [];
+  const connectedTypes = new Set(connected.map(c => c.tool_type));
+
+  const defaultTools = [
+    { tool_type: 'jira', display_name: 'Jira', icon: '🎫', description: 'Create & sync issues, user stories, and epics' },
+    { tool_type: 'slack', display_name: 'Slack', icon: '💬', description: 'Post meeting digests & action item updates to channels' },
+    { tool_type: 'google_calendar', display_name: 'Google Calendar', icon: '📅', description: 'Schedule follow-up meetings & calendar sync' },
+    { tool_type: 'google_docs', display_name: 'Google Docs', icon: '📝', description: 'Export workspace notes, decisions, and briefs' },
+    { tool_type: 'email', display_name: 'Email / SMTP', icon: '✉️', description: 'Dispatch executive summaries & action alerts' },
+  ];
+
+  const available = state.availableMcpTools.length > 0 ? state.availableMcpTools : defaultTools;
 
   return `
     <div class="container">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
         <div>
-          <h1 style="font-size:1.8rem;">ActionOps — Agentic Execution Hub</h1>
-          <p style="color:var(--text-secondary);font-size:12px;">Human-in-the-loop task review, owner assignments, and 1-click integration dispatches</p>
+          <h1 style="font-size:1.8rem;">ActionOps — Agentic Execution & 3-Stage Governance</h1>
+          <p style="color:var(--text-secondary);font-size:12px;">Human-in-the-loop task review, binding decisions, and Model Context Protocol (MCP) integrations</p>
+        </div>
+        <button class="btn-primary" style="width:auto;padding:8px 18px;" onclick="generateActionPlans()" ${state.actionPlansLoading ? 'disabled' : ''}>
+          ${state.actionPlansLoading ? '⏳ Planning AI Actions...' : '⚡ Generate Action Plans from Evidence'}
+        </button>
+      </div>
+
+      <!-- 3-Stage Governance Summary Banner -->
+      <div class="app-card" style="margin-bottom:24px;background-color:var(--bg-secondary);">
+        <h3 style="font-size:1.1rem;margin-bottom:10px;">🛡 ActionOps 3-Stage Governance Model</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:12px;">
+          <div style="padding:10px;background-color:var(--bg-card);border-radius:10px;border:1px solid var(--border-subtle);">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+              <span class="badge badge-emerald" style="font-size:10px;">🟢 LIGHT TIER</span>
+            </div>
+            <span style="font-weight:600;font-size:12px;">Auto-Executed Metadata</span>
+            <p style="font-size:11px;color:var(--text-muted);margin-top:2px;">Tags, links, and low-risk evidence updates run automatically.</p>
+          </div>
+          <div style="padding:10px;background-color:var(--bg-card);border-radius:10px;border:1px solid var(--border-subtle);">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+              <span class="badge badge-amber" style="font-size:10px;">🟡 MEDIUM TIER</span>
+            </div>
+            <span style="font-weight:600;font-size:12px;">Executed & Notified</span>
+            <p style="font-size:11px;color:var(--text-muted);margin-top:2px;">Channel posts, meeting summaries, and comments sent with audit alerts.</p>
+          </div>
+          <div style="padding:10px;background-color:var(--bg-card);border-radius:10px;border:1px solid var(--border-subtle);">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+              <span class="badge badge-red" style="font-size:10px;">🔴 HEAVY TIER</span>
+            </div>
+            <span style="font-weight:600;font-size:12px;">Halts for Sign-Off</span>
+            <p style="font-size:11px;color:var(--text-muted);margin-top:2px;">Destructive external actions halt for explicit payload inspection & sign-off.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Proposed Action Plans (ActionItems) -->
+      ${plans.length > 0 ? `
+        <div class="app-card" style="margin-bottom:24px;border:1px solid var(--accent-emerald-border);">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-size:1.3rem;">📋</span>
+              <h3 style="font-size:1.2rem;">Proposed Action Plans (${plans.length})</h3>
+            </div>
+            <span class="badge badge-emerald">Ready for Review</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            ${plans.map(p => {
+              const sev = (p.severity || 'light').toLowerCase();
+              const isHeavy = sev === 'heavy' || sev === 'high';
+              const isMedium = sev === 'medium';
+              const sevBadge = isHeavy ? 'badge-red' : isMedium ? 'badge-amber' : 'badge-emerald';
+              const sevLabel = isHeavy ? '🔴 HEAVY TIER' : isMedium ? '🟡 MEDIUM TIER' : '🟢 LIGHT TIER';
+              const isExecuted = p.approval_state === 'executed';
+              const isApproved = p.approval_state === 'approved';
+              const isRejected = p.approval_state === 'rejected';
+
+              return `
+                <div style="padding:14px;background-color:var(--bg-secondary);border-radius:12px;display:flex;flex-direction:column;gap:8px;">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                        <span class="badge ${sevBadge}" style="font-size:10px;">${sevLabel}</span>
+                        <span style="font-weight:700;font-size:14px;color:var(--text-primary);">${p.title}</span>
+                      </div>
+                      <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.4;">${p.description || 'Proposed action'}</p>
+                    </div>
+                    <span class="badge ${isExecuted ? 'badge-emerald' : isRejected ? 'badge-red' : ''}">${p.approval_state ? p.approval_state.toUpperCase() : 'PROPOSED'}</span>
+                  </div>
+
+                  ${p.owner ? `<div style="font-size:11px;color:var(--text-muted);">Assigned Owner: <strong>${p.owner}</strong> · Confidence: ${(p.confidence * 100).toFixed(0)}%</div>` : ''}
+
+                  <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:6px;border-top:1px solid var(--border-subtle);padding-top:8px;">
+                    ${isExecuted ? `
+                      <span style="font-size:12px;color:var(--accent-emerald);font-weight:600;">✓ Executed via MCP Adapter</span>
+                    ` : isRejected ? `
+                      <span style="font-size:12px;color:var(--accent-red);">✗ Rejected (${p.rejection_reason || 'By user'})</span>
+                    ` : isHeavy ? `
+                      <button class="btn-secondary" style="padding:5px 12px;font-size:11px;width:auto;" onclick="rejectAction('${p.id}')">Reject</button>
+                      <button class="btn-primary" style="padding:5px 14px;font-size:11px;width:auto;background-color:#7C3AED;border-color:#7C3AED;" onclick="openInspectPayloadModal('${p.id}')">
+                        👁 Inspect Payload & Sign-off Gate
+                      </button>
+                    ` : `
+                      <button class="btn-secondary" style="padding:5px 12px;font-size:11px;width:auto;" onclick="rejectAction('${p.id}')">Reject</button>
+                      <button class="btn-primary" style="padding:5px 14px;font-size:11px;width:auto;" onclick="approveAndExecuteAction('${p.id}')">
+                        ✓ Approve & Execute via MCP
+                      </button>
+                    `}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- MCP Integrations Section -->
+      <div class="app-card" style="margin-bottom:24px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+          <div>
+            <h3 style="font-size:1.2rem;">🔌 MCP Tool Connectors</h3>
+            <span style="font-size:12px;color:var(--text-muted);">Connect enterprise tools to automate tasks and raise tickets</span>
+          </div>
+          <span class="badge ${connected.length > 0 ? 'badge-emerald' : ''}">${connected.length} Connected</span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));gap:14px;">
+          ${available.map(tool => {
+            const conn = connected.find(c => c.tool_type === tool.tool_type);
+            const isConn = Boolean(conn && conn.status !== 'disconnected');
+            const icon = tool.tool_type === 'jira' ? '🎫' : tool.tool_type === 'slack' ? '💬' : (tool.tool_type === 'google_calendar' || tool.tool_type === 'gcalendar') ? '📅' : (tool.tool_type === 'google_docs' || tool.tool_type === 'gdocs') ? '📝' : '✉️';
+
+            return `
+              <div style="padding:14px;background-color:var(--bg-secondary);border:1px solid ${isConn ? 'var(--accent-emerald-border)' : 'var(--border-subtle)'};border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span style="font-size:1.4rem;">${icon}</span>
+                      <span style="font-weight:700;font-size:14px;">${tool.display_name}</span>
+                    </div>
+                    <span class="badge ${isConn ? 'badge-emerald' : ''}">${isConn ? 'CONNECTED' : 'DISCONNECTED'}</span>
+                  </div>
+                  <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.4;">${tool.description || 'Enterprise tool connector'}</p>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+                  ${isConn ? `
+                    <button class="btn-secondary" style="padding:4px 10px;font-size:11px;width:auto;" onclick="openMcpConnectModal('${tool.tool_type}')">Configure</button>
+                    <button class="btn-danger" style="padding:4px 10px;font-size:11px;width:auto;" onclick="disconnectMcpTool('${conn.id}', '${tool.display_name}')">Disconnect</button>
+                  ` : `
+                    <button class="btn-primary" style="padding:4px 12px;font-size:11px;width:auto;" onclick="openMcpConnectModal('${tool.tool_type}')">+ Connect ${tool.display_name}</button>
+                  `}
+                </div>
+              </div>
+            `;
+          }).join('')}
         </div>
       </div>
 
       <div class="grid-2" style="margin-bottom:24px;">
         <!-- Extracted Tasks -->
         <div class="app-card">
-          <h3 style="font-size:1.2rem;margin-bottom:14px;">Action Tasks (${tasks.length})</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+            <h3 style="font-size:1.2rem;">Action Tasks (${tasks.length})</h3>
+            ${connectedTypes.has('jira') ? `<span class="badge badge-emerald">Jira Active</span>` : ''}
+          </div>
           ${tasks.length === 0 ? `
-            <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:20px;">No action tasks extracted yet.</p>
+            <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:24px;">No action tasks extracted yet. Meeting audio transcriptions automatically extract tasks here.</p>
           ` : `
             <div style="display:flex;flex-direction:column;gap:10px;max-height:400px;overflow-y:auto;">
-              ${tasks.map(t => `
-                <div style="padding:12px;background-color:var(--bg-secondary);border-radius:12px;display:flex;flex-direction:column;gap:6px;">
-                  <div style="display:flex;justify-content:space-between;align-items:flex-start;">
-                    <span style="font-weight:600;font-size:13px;color:var(--text-primary);">${t.description}</span>
-                    <span class="badge ${t.status === 'completed' ? 'badge-emerald' : 'badge-amber'}">${t.status}</span>
+              ${tasks.map(t => {
+                const taskText = t.text || t.description || 'Action item';
+                return `
+                  <div style="padding:12px;background-color:var(--bg-secondary);border-radius:12px;display:flex;flex-direction:column;gap:6px;">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                      <span style="font-weight:600;font-size:13px;color:var(--text-primary);">${taskText}</span>
+                      <span class="badge ${t.status === 'completed' || t.status === 'done' ? 'badge-emerald' : 'badge-amber'}">${t.status || 'PENDING'}</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
+                      <span style="font-size:11px;color:var(--text-muted);">
+                        Assignee: ${t.owner || 'Unassigned'} · Due: ${t.due_date ? new Date(t.due_date).toLocaleDateString() : 'N/A'}
+                      </span>
+                      ${connectedTypes.has('jira') ? `
+                        <button class="btn-primary" style="padding:2px 8px;font-size:10px;width:auto;" onclick="generateActionPlans()">Plan Action</button>
+                      ` : ''}
+                    </div>
                   </div>
-                  <div style="font-size:11px;color:var(--text-muted);">
-                    Assignee: ${t.owner || 'Unassigned'} · Due: ${t.due_date || 'N/A'}
-                  </div>
-                </div>
-              `).join('')}
+                `;
+              }).join('')}
             </div>
           `}
         </div>
@@ -842,17 +1334,179 @@ function renderActionOps() {
         <div class="app-card">
           <h3 style="font-size:1.2rem;margin-bottom:14px;">Binding Decisions (${decisions.length})</h3>
           ${decisions.length === 0 ? `
-            <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:20px;">No binding decisions logged yet.</p>
+            <p style="color:var(--text-muted);font-size:13px;text-align:center;padding:24px;">No binding decisions logged yet. Decisions made in meetings are indexed here automatically.</p>
           ` : `
             <div style="display:flex;flex-direction:column;gap:10px;max-height:400px;overflow-y:auto;">
-              ${decisions.map(d => `
-                <div style="padding:12px;background-color:var(--bg-secondary);border-radius:12px;">
-                  <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${d.decision}</div>
-                  <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">Logged on ${new Date(d.created_at).toLocaleDateString()}</div>
-                </div>
-              `).join('')}
+              ${decisions.map(d => {
+                const decText = d.text || d.decision || 'Decision';
+                return `
+                  <div style="padding:12px;background-color:var(--bg-secondary);border-radius:12px;">
+                    <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${decText}</div>
+                    <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">
+                      ${d.approver ? `Approved by ${d.approver} · ` : ''}Logged on ${d.created_at ? new Date(d.created_at).toLocaleDateString() : 'Recent'}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
             </div>
           `}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderInspectPayloadModal() {
+  if (!state.showInspectPayloadModal || !state.selectedActionPlan) return '';
+  const plan = state.selectedActionPlan;
+
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-card" style="max-width:560px;">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="font-size:1.3rem;">🛡</span>
+            <div>
+              <h3 class="modal-title">Human Sign-Off Gate</h3>
+              <span style="font-size:11px;color:var(--text-muted);">Heavy Tier ActionOps Execution</span>
+            </div>
+          </div>
+          <button class="close-btn" onclick="closeInspectPayloadModal()">✕</button>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <span style="font-size:13px;font-weight:600;color:var(--text-primary);display:block;margin-bottom:2px;">${plan.title}</span>
+          <p style="font-size:12px;color:var(--text-secondary);margin:0;">${plan.description || ''}</p>
+        </div>
+
+        <div class="form-group">
+          <label>Proposed Agent Action Payload (JSON)</label>
+          <pre style="padding:12px;background-color:#18181B;color:#F4F4F5;border-radius:10px;font-size:11px;font-family:monospace;overflow-x:auto;max-height:200px;">${JSON.stringify(plan.payload || {
+            action_type: plan.action_type,
+            title: plan.title,
+            description: plan.description,
+            owner: plan.owner,
+            target_tool: plan.target_tool_id ? 'Connected MCP Tool' : 'Jira / Slack'
+          }, null, 2)}</pre>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+          <button class="btn-secondary" onclick="rejectAction('${plan.id}')">Reject Action</button>
+          <button class="btn-primary" style="width:auto;padding:8px 20px;background-color:#059669;" onclick="approveAndExecuteAction('${plan.id}')">
+            ✓ Approve & Execute via MCP
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderMcpModal() {
+  if (!state.showMcpConnectModal || !state.selectedMcpTool) return '';
+  const tool = state.selectedMcpTool;
+  const existing = tool.existingConfig || {};
+
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-card" style="max-width:520px;">
+        <div class="modal-header">
+          <h3 class="modal-title">Connect ${tool.display_name}</h3>
+          <button class="close-btn" onclick="closeMcpConnectModal()">✕</button>
+        </div>
+        <p style="font-size:12px;color:var(--text-secondary);margin-bottom:16px;">
+          Configure your credentials for ${tool.display_name} to enable automated action item dispatch and synchronization.
+        </p>
+
+        ${tool.tool_type === 'jira' ? `
+          <div class="form-group">
+            <label>Jira Instance URL</label>
+            <input id="mcp-jira-url" type="url" placeholder="https://yourorg.atlassian.net" value="${existing.base_url || ''}" />
+          </div>
+          <div class="form-group">
+            <label>Default Project Key</label>
+            <input id="mcp-jira-project" type="text" placeholder="e.g. PROJ or ENG" value="${existing.project_key || ''}" />
+          </div>
+          <div class="form-group">
+            <label>Jira Account Email</label>
+            <input id="mcp-jira-email" type="email" placeholder="user@company.com" value="${existing.email || ''}" />
+          </div>
+          <div class="form-group">
+            <label>Jira API Token</label>
+            <input id="mcp-jira-token" type="password" placeholder="Atlassian API Token" />
+          </div>
+        ` : tool.tool_type === 'slack' ? `
+          <div class="form-group">
+            <label>Slack Bot Token (xoxb-...)</label>
+            <input id="mcp-slack-token" type="password" placeholder="xoxb-..." />
+          </div>
+          <div class="form-group">
+            <label>Default Channel</label>
+            <input id="mcp-slack-channel" type="text" placeholder="#general or C12345678" value="${existing.channel || ''}" />
+          </div>
+        ` : (tool.tool_type === 'gcalendar' || tool.tool_type === 'google_calendar') ? `
+          <div class="form-group">
+            <label>Google Calendar ID</label>
+            <input id="mcp-gcal-id" type="text" placeholder="primary or calendar-id@group.calendar.google.com" value="${existing.calendar_id || 'primary'}" />
+          </div>
+          <div class="form-group">
+            <label>OAuth / Service Token</label>
+            <input id="mcp-gcal-token" type="password" placeholder="Paste Google API Token" />
+          </div>
+        ` : (tool.tool_type === 'gdocs' || tool.tool_type === 'google_docs') ? `
+          <div class="form-group">
+            <label>Target Folder ID (Optional)</label>
+            <input id="mcp-gdocs-folder" type="text" placeholder="Google Drive Folder ID" value="${existing.folder_id || ''}" />
+          </div>
+          <div class="form-group">
+            <label>OAuth / Service Token</label>
+            <input id="mcp-gdocs-token" type="password" placeholder="Paste Google API Token" />
+          </div>
+        ` : `
+          <div class="form-group">
+            <label>SMTP Host</label>
+            <input id="mcp-smtp-host" type="text" placeholder="smtp.gmail.com" value="${existing.host || ''}" />
+          </div>
+          <div class="form-group">
+            <label>SMTP Username / Sender Email</label>
+            <input id="mcp-smtp-user" type="email" placeholder="you@company.com" value="${existing.username || ''}" />
+          </div>
+          <div class="form-group">
+            <label>SMTP Password / App Password</label>
+            <input id="mcp-smtp-pass" type="password" placeholder="Password or App Password" />
+          </div>
+        `}
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+          <button class="btn-secondary" onclick="closeMcpConnectModal()">Cancel</button>
+          <button class="btn-primary" style="width:auto;padding:8px 20px;" onclick="
+            let config = {};
+            let authConfig = '';
+            const type = '${tool.tool_type}';
+            if (type === 'jira') {
+              config = {
+                base_url: document.getElementById('mcp-jira-url')?.value || '',
+                project_key: document.getElementById('mcp-jira-project')?.value || '',
+                email: document.getElementById('mcp-jira-email')?.value || '',
+              };
+              authConfig = document.getElementById('mcp-jira-token')?.value || '';
+            } else if (type === 'slack') {
+              config = { channel: document.getElementById('mcp-slack-channel')?.value || '' };
+              authConfig = document.getElementById('mcp-slack-token')?.value || '';
+            } else if (type === 'gcalendar' || type === 'google_calendar') {
+              config = { calendar_id: document.getElementById('mcp-gcal-id')?.value || 'primary' };
+              authConfig = document.getElementById('mcp-gcal-token')?.value || '';
+            } else if (type === 'gdocs' || type === 'google_docs') {
+              config = { folder_id: document.getElementById('mcp-gdocs-folder')?.value || '' };
+              authConfig = document.getElementById('mcp-gdocs-token')?.value || '';
+            } else {
+              config = {
+                host: document.getElementById('mcp-smtp-host')?.value || '',
+                username: document.getElementById('mcp-smtp-user')?.value || '',
+              };
+              authConfig = document.getElementById('mcp-smtp-pass')?.value || '';
+            }
+            connectMcpTool(type, '${tool.display_name}', config, authConfig);
+          ">Save & Connect</button>
         </div>
       </div>
     </div>
@@ -902,9 +1556,9 @@ function renderSettingsModal() {
         </div>
 
         <div class="form-group">
-          <label>OpenAI API Key (GPT-4o / Embeddings)</label>
+          <label>OpenAI API Key (GPT-4o / Embeddings / Actions)</label>
           <input id="setting-openai-key" type="password" placeholder="${maskedKey ? 'Current Key Configured (enter to replace)' : 'sk-proj-...'}" />
-          <span style="font-size:11px;color:var(--text-muted);display:block;margin-top:4px;">Used locally for document RAG Q&A, ASR transcription & ActionOps.</span>
+          <span style="font-size:11px;color:var(--text-muted);display:block;margin-top:4px;">Required for AI meeting action extraction, meeting summaries, and workspace RAG Q&A.</span>
         </div>
 
         <div class="form-group">
@@ -948,9 +1602,14 @@ function render() {
       <div class="container" style="padding-bottom:0;">
         <div class="error" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <span>${state.error}</span>
-          ${state.error.toLowerCase().includes('workspace') ? `
-            <button class="btn-primary" style="width:auto;padding:4px 12px;font-size:12px;white-space:nowrap;" onclick="openCreateWorkspaceModal()">+ Create Workspace</button>
-          ` : ''}
+          <div style="display:flex;gap:8px;align-items:center;">
+            ${state.error.toLowerCase().includes('api key') || state.error.toLowerCase().includes('openai') ? `
+              <button class="btn-primary" style="width:auto;padding:4px 12px;font-size:12px;white-space:nowrap;" onclick="openSettingsModal()">Open Settings</button>
+            ` : ''}
+            ${state.error.toLowerCase().includes('workspace') ? `
+              <button class="btn-primary" style="width:auto;padding:4px 12px;font-size:12px;white-space:nowrap;" onclick="openCreateWorkspaceModal()">+ Create Workspace</button>
+            ` : ''}
+          </div>
         </div>
       </div>
     ` : ''}
@@ -965,12 +1624,11 @@ function render() {
 
     ${renderCreateWorkspaceModal()}
     ${renderSettingsModal()}
+    ${renderMcpModal()}
+    ${renderInspectPayloadModal()}
 
     <footer class="companion-footer">
-      <span class="footer-version">WorkPilot AI Desktop v0.1.0</span>
-      <span style="font-size:11px;color:${state.backendOnline ? 'var(--accent-emerald)' : 'var(--accent-red)'};font-weight:600;">
-        ${state.backendOnline ? '● Engine Online' : '○ Engine Offline'}
-      </span>
+      <span class="footer-version">WorkPilot AI Desktop v1.0.0</span>
     </footer>
   `;
 }
@@ -986,6 +1644,17 @@ window.openCreateWorkspaceModal = openCreateWorkspaceModal;
 window.closeCreateWorkspaceModal = closeCreateWorkspaceModal;
 window.openSettingsModal = openSettingsModal;
 window.closeSettingsModal = closeSettingsModal;
+window.openMcpConnectModal = openMcpConnectModal;
+window.closeMcpConnectModal = closeMcpConnectModal;
+window.connectMcpTool = connectMcpTool;
+window.disconnectMcpTool = disconnectMcpTool;
+window.generateCaseSummary = generateCaseSummary;
+window.generateActionPlans = generateActionPlans;
+window.openInspectPayloadModal = openInspectPayloadModal;
+window.closeInspectPayloadModal = closeInspectPayloadModal;
+window.approveAndExecuteAction = approveAndExecuteAction;
+window.rejectAction = rejectAction;
+window.extractDocumentEntities = extractDocumentEntities;
 window.startListening = startListening;
 window.stopListening = stopListening;
 window.handleDocumentUpload = handleDocumentUpload;
@@ -993,7 +1662,6 @@ window.handleMeetingUpload = handleMeetingUpload;
 window.executeRagQuery = executeRagQuery;
 window.saveGlobalSettings = saveGlobalSettings;
 window.toggleTheme = toggleTheme;
-window.openFeedback = openFeedback;
 
 // Boot application
 init();

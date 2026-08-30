@@ -13,8 +13,11 @@ _client: OpenAI | None = None
 def get_llm_client() -> OpenAI:
     """Get or create the OpenAI client singleton."""
     global _client
-    if _client is None:
-        _client = OpenAI(api_key=settings.openai_api_key)
+    api_key = (settings.openai_api_key or "").strip()
+    if not api_key:
+        raise ValueError("OpenAI API key not found. Please configure your OpenAI API Key in Settings.")
+    if _client is None or getattr(_client, "api_key", None) != api_key:
+        _client = OpenAI(api_key=api_key)
     return _client
 
 

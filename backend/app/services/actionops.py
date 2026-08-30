@@ -21,16 +21,18 @@ def generate_action_items(
     scope: str = "all",
 ) -> list[ActionItem]:
     """Analyze workspace evidence and generate proposed ActionItems."""
+    ws_id_str = str(workspace_id)
+    user_id_str = str(user_id)
 
     # Gather evidence from the workspace
-    tasks = db.query(Task).filter(Task.workspace_id == workspace_id).all()
-    decisions = db.query(Decision).filter(Decision.workspace_id == workspace_id).all()
-    risks = db.query(RiskFlag).filter(RiskFlag.workspace_id == workspace_id).all()
-    meeting_requests = db.query(MeetingRequest).filter(MeetingRequest.workspace_id == workspace_id).all()
+    tasks = db.query(Task).filter(Task.workspace_id == ws_id_str).all()
+    decisions = db.query(Decision).filter(Decision.workspace_id == ws_id_str).all()
+    risks = db.query(RiskFlag).filter(RiskFlag.workspace_id == ws_id_str).all()
+    meeting_requests = db.query(MeetingRequest).filter(MeetingRequest.workspace_id == ws_id_str).all()
 
     # Get available connected tools
     tools = db.query(ConnectedTool).filter(
-        ConnectedTool.user_id == user_id,
+        ConnectedTool.user_id == user_id_str,
         ConnectedTool.status == ToolStatus.CONNECTED,
     ).all()
 
@@ -191,7 +193,7 @@ Return ONLY the JSON object."""
 
 def approve_action(action_item_id: uuid.UUID, db: DBSession) -> ActionItem:
     """Approve an action plan for execution."""
-    plan = db.query(ActionItem).filter(ActionItem.id == action_item_id).first()
+    plan = db.query(ActionItem).filter(ActionItem.id == str(action_item_id)).first()
     if not plan:
         raise ValueError("Action plan not found")
     if plan.approval_state != ApprovalStatus.PROPOSED:
@@ -207,7 +209,7 @@ def approve_action(action_item_id: uuid.UUID, db: DBSession) -> ActionItem:
 
 def reject_action(action_item_id: uuid.UUID, reason: str, db: DBSession) -> ActionItem:
     """Reject an action plan with a reason."""
-    plan = db.query(ActionItem).filter(ActionItem.id == action_item_id).first()
+    plan = db.query(ActionItem).filter(ActionItem.id == str(action_item_id)).first()
     if not plan:
         raise ValueError("Action plan not found")
     if plan.approval_state != ApprovalStatus.PROPOSED:
@@ -224,7 +226,7 @@ def reject_action(action_item_id: uuid.UUID, reason: str, db: DBSession) -> Acti
 
 def execute_action(action_item_id: uuid.UUID, db: DBSession) -> ActionExecution:
     """Execute an approved action plan via the connected tool adapter."""
-    plan = db.query(ActionItem).filter(ActionItem.id == action_item_id).first()
+    plan = db.query(ActionItem).filter(ActionItem.id == str(action_item_id)).first()
     if not plan:
         raise ValueError("Action plan not found")
     if plan.approval_state != ApprovalStatus.APPROVED:
@@ -243,7 +245,7 @@ def execute_action(action_item_id: uuid.UUID, db: DBSession) -> ActionExecution:
     try:
         # Get the tool adapter
         if plan.target_tool_id:
-            tool = db.query(ConnectedTool).filter(ConnectedTool.id == plan.target_tool_id).first()
+            tool = db.query(ConnectedTool).filter(ConnectedTool.id == str(plan.target_tool_id)).first()
             if not tool:
                 raise ValueError("Connected tool not found")
             if tool.status != ToolStatus.CONNECTED:

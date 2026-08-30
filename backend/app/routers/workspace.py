@@ -80,14 +80,15 @@ async def get_workspace(
     db: Session = Depends(get_db),
 ):
     """Get detailed workspace info with sources, tasks, decisions, and risks."""
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    ws_id_str = str(workspace_id)
+    workspace = db.query(Workspace).filter(Workspace.id == ws_id_str).first()
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    sources = db.query(Source).filter(Source.workspace_id == workspace_id).all()
-    tasks = db.query(Task).filter(Task.workspace_id == workspace_id).order_by(Task.created_at.desc()).all()
-    decisions = db.query(Decision).filter(Decision.workspace_id == workspace_id).order_by(Decision.created_at.desc()).all()
-    risks = db.query(RiskFlag).filter(RiskFlag.workspace_id == workspace_id).order_by(RiskFlag.created_at.desc()).all()
+    sources = db.query(Source).filter(Source.workspace_id == ws_id_str).all()
+    tasks = db.query(Task).filter(Task.workspace_id == ws_id_str).order_by(Task.created_at.desc()).all()
+    decisions = db.query(Decision).filter(Decision.workspace_id == ws_id_str).order_by(Decision.created_at.desc()).all()
+    risks = db.query(RiskFlag).filter(RiskFlag.workspace_id == ws_id_str).order_by(RiskFlag.created_at.desc()).all()
 
     doc_count = sum(1 for s in sources if s.source_type == SourceType.DOCUMENT)
     meeting_count = sum(1 for s in sources if s.source_type == SourceType.MEETING)
@@ -114,13 +115,14 @@ async def delete_workspace(
     db: Session = Depends(get_db),
 ):
     """Delete a workspace and all its data."""
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    ws_id_str = str(workspace_id)
+    workspace = db.query(Workspace).filter(Workspace.id == ws_id_str).first()
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
     db.delete(workspace)
     db.commit()
-    return {"status": "deleted", "workspace_id": str(workspace_id)}
+    return {"status": "deleted", "workspace_id": ws_id_str}
 
 
 @router.post("/query", response_model=WorkspaceQueryResponse)

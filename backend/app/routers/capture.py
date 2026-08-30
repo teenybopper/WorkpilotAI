@@ -84,7 +84,12 @@ def process_finalized_session(session_id: str, db_session_factory):
             logger.info(f"Extracting actions for session {session_id}...")
             extract_meeting_actions(source, db)
         except Exception as e:
-            logger.error(f"Failed to extract actions for session {session_id}: {e}")
+            logger.warning(f"Could not extract actions for session {session_id}: {e}")
+            source.metadata_json = {
+                **(source.metadata_json or {}),
+                "action_extraction_error": str(e),
+            }
+            db.commit()
         
         # Mark session as completed
         session.status = SessionStatus.COMPLETED

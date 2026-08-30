@@ -1,7 +1,7 @@
 """Pydantic schemas for API request/response validation (local desktop app)."""
 
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Optional, List, Union
 from datetime import datetime
 from uuid import UUID
 from enum import Enum
@@ -307,7 +307,7 @@ class MeetingSessionTranscriptSubmit(BaseModel):
 class ConnectedToolCreate(BaseModel):
     tool_type: str = Field(..., min_length=1, max_length=64)
     display_name: str = Field(..., min_length=1, max_length=255)
-    auth_config: Optional[dict] = None
+    auth_config: Optional[Union[dict, str]] = None
     config: Optional[dict] = None
 
 

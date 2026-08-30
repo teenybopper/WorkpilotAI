@@ -1,6 +1,6 @@
 [package]
 name = "wpai-local"
-version = "0.1.0"
+version = "1.0.0"
 description = "WorkPilot AI Local Companion — system audio capture for meeting intelligence"
 authors = ["WorkPilot AI"]
 edition = "2021"

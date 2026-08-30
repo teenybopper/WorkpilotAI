@@ -50,7 +50,7 @@ async def list_actions(
     db: Session = Depends(get_db),
 ):
     """List action plans for a workspace, optionally filtered by state."""
-    query = db.query(ActionItem).filter(ActionItem.workspace_id == workspace_id)
+    query = db.query(ActionItem).filter(ActionItem.workspace_id == str(workspace_id))
     if approval_state:
         query = query.filter(ActionItem.approval_state == ApprovalStatus(approval_state))
     plans = query.order_by(ActionItem.created_at.desc()).all()
@@ -63,7 +63,7 @@ async def get_action(
     db: Session = Depends(get_db),
 ):
     """Get a specific action plan."""
-    plan = db.query(ActionItem).filter(ActionItem.id == action_id).first()
+    plan = db.query(ActionItem).filter(ActionItem.id == str(action_id)).first()
     if not plan:
         raise HTTPException(status_code=404, detail="Action plan not found")
     return _serialize_plan(plan)
