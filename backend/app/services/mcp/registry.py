@@ -43,12 +43,14 @@ def _register_builtins():
     from app.services.mcp.gdocs_adapter import GDocsAdapter
     from app.services.mcp.email_adapter import EmailAdapter
     from app.services.mcp.gcal_adapter import GCalendarAdapter
+    from app.services.mcp.teams_calendar_adapter import TeamsCalendarAdapter
 
     register_adapter(JiraAdapter())
     register_adapter(SlackAdapter())
     register_adapter(GDocsAdapter())
     register_adapter(EmailAdapter())
     register_adapter(GCalendarAdapter())
+    register_adapter(TeamsCalendarAdapter())
 
 
 try:

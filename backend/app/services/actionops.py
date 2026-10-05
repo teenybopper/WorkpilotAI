@@ -105,7 +105,7 @@ For each proposed action, return a JSON object with an "actions" array. Each act
 - "action_type": one of "create_task", "update_task", "create_doc", "update_doc", "send_message", "schedule_meeting", "custom"
 - "title": short action title
 - "description": detailed description of what to do
-- "target_tool": which connected tool type to use (e.g., "jira", "slack", "google_docs", "google_calendar"), or null if no tool matches
+- "target_tool": which connected tool type to use (e.g., "jira", "slack", "google_docs", "google_calendar", "teams_calendar"), or null if no tool matches
 - "target_object_id": existing object to update (e.g., ticket ID), or null for new items
 - "owner": who should own this action
 - "confidence": 0-1 how confident you are this action is correct

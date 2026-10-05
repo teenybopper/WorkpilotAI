@@ -896,4 +896,43 @@ html.dark .tab-btn:hover {
   font-family: var(--font-sans);
 }
 
+/* Workspace Landing Gate */
+.workspace-landing-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 22px 24px;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: var(--card-shadow);
+  position: relative;
+  overflow: hidden;
+}
+
+.workspace-landing-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-focus);
+  box-shadow: var(--card-shadow-hover);
+  background-color: var(--bg-card-hover);
+}
+
+.workspace-landing-card.create-new {
+  border: 2px dashed var(--border-strong);
+  background-color: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 170px;
+  text-align: center;
+}
+
+.workspace-landing-card.create-new:hover {
+  border-color: var(--text-primary);
+  background-color: var(--bg-card-hover);
+}
+
+
 

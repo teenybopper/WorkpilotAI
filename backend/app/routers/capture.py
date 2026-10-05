@@ -90,6 +90,21 @@ def process_finalized_session(session_id: str, db_session_factory):
                 "action_extraction_error": str(e),
             }
             db.commit()
+
+        # 5. Auto-generate action plans from all workspace evidence
+        try:
+            logger.info(f"Auto-generating action plans for workspace {session.workspace_id}...")
+            from app.services.actionops import generate_action_items
+            from app.services.auth import get_or_create_local_user
+            user = get_or_create_local_user(db)
+            generate_action_items(
+                workspace_id=session.workspace_id,
+                user_id=user.id,
+                db=db,
+            )
+            logger.info(f"Auto-generated action plans for workspace {session.workspace_id}")
+        except Exception as e:
+            logger.warning(f"Could not auto-generate action plans: {e}")
         
         # Mark session as completed
         session.status = SessionStatus.COMPLETED

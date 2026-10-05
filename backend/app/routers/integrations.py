@@ -61,27 +61,64 @@ async def connect_tool(
     """Connect a new MCP tool (no plan limits in local mode)."""
     user = get_or_create_local_user(db)
 
-    # Get adapter to discover capabilities
+    # Validate auth config is not empty or a dummy placeholder
+    auth_value = request.auth_config
+    if isinstance(auth_value, str):
+        auth_value = auth_value.strip()
+    elif isinstance(auth_value, dict):
+        cleaned = {k: str(v).strip() for k, v in auth_value.items() if str(v).strip()}
+        auth_value = cleaned if cleaned else None
+
+    placeholder_tokens = {"mock_auth_token", "test_token", "test_token_12345", "{}", "None", ""}
+    if not auth_value or (isinstance(auth_value, str) and (auth_value in placeholder_tokens or len(auth_value) < 4)):
+        raise HTTPException(
+            status_code=400,
+            detail=f"API token or credentials are required to connect {request.display_name}. Cannot connect with an empty or placeholder token.",
+        )
+
+    # Get adapter to discover capabilities & validate
     try:
         adapter = get_adapter(request.tool_type)
         capabilities = [c.to_dict() for c in adapter.discover_capabilities()]
+        if not adapter.validate_connection(request.config or {}, str(auth_value)):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Connection verification failed for {request.display_name}. Please verify your credentials.",
+            )
     except ValueError:
         capabilities = []
 
-    # Create the connection record
-    # TODO: Encrypt auth_config before storing
-    auth_encrypted = str(request.auth_config) if request.auth_config else None
+    from datetime import datetime
 
-    tool = ConnectedTool(
-        user_id=user.id,
-        tool_type=request.tool_type,
-        display_name=request.display_name,
-        auth_config_encrypted=auth_encrypted,
-        capabilities_json=capabilities,
-        status=ToolStatus.CONNECTED,
-        config_json=request.config,
-    )
-    db.add(tool)
+    # Check for existing connection and update, or create new
+    existing_tool = db.query(ConnectedTool).filter(
+        ConnectedTool.user_id == user.id,
+        ConnectedTool.tool_type == request.tool_type,
+    ).first()
+
+    auth_encrypted = str(auth_value)
+
+    if existing_tool:
+        tool = existing_tool
+        tool.display_name = request.display_name
+        tool.auth_config_encrypted = auth_encrypted
+        tool.capabilities_json = capabilities
+        tool.status = ToolStatus.CONNECTED
+        tool.config_json = request.config
+        tool.last_verified_at = datetime.utcnow()
+    else:
+        tool = ConnectedTool(
+            user_id=user.id,
+            tool_type=request.tool_type,
+            display_name=request.display_name,
+            auth_config_encrypted=auth_encrypted,
+            capabilities_json=capabilities,
+            status=ToolStatus.CONNECTED,
+            config_json=request.config,
+            last_verified_at=datetime.utcnow(),
+        )
+        db.add(tool)
+
     db.commit()
     db.refresh(tool)
 
@@ -106,8 +143,9 @@ async def disconnect_tool(
 ):
     """Disconnect a tool."""
     user = get_or_create_local_user(db)
+    tool_id_str = str(tool_id)
     tool = db.query(ConnectedTool).filter(
-        ConnectedTool.id == tool_id,
+        ConnectedTool.id == tool_id_str,
         ConnectedTool.user_id == user.id,
     ).first()
 
@@ -127,7 +165,8 @@ async def get_tool_capabilities(
     db: Session = Depends(get_db),
 ):
     """Get capabilities of a connected tool."""
-    tool = db.query(ConnectedTool).filter(ConnectedTool.id == tool_id).first()
+    tool_id_str = str(tool_id)
+    tool = db.query(ConnectedTool).filter(ConnectedTool.id == tool_id_str).first()
     if not tool:
         raise HTTPException(status_code=404, detail="Tool not found")
     return {"tool_type": tool.tool_type, "capabilities": tool.capabilities_json or []}

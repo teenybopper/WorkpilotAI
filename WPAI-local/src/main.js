@@ -9,7 +9,7 @@ const BACKEND_URL = window.location.hostname === 'localhost' ? 'http://localhost
 
 let state = {
   workspaces: [],
-  activeWorkspaceId: localStorage.getItem('wpai_active_workspace') || null,
+  activeWorkspaceId: null,
   activeWorkspaceDetail: null,
   view: 'dashboard', // dashboard, docops, meetops, actionops
   
@@ -22,6 +22,8 @@ let state = {
   showWorkspaceDropdown: false,
   showCreateWorkspaceModal: false,
   showSettingsModal: false,
+  showApiKeyPrompt: false,
+  showPostRecordingPrompt: false,
   showMcpConnectModal: false,
   showInspectPayloadModal: false,
   selectedMcpTool: null,
@@ -122,11 +124,6 @@ function hasOpenAiKey() {
 // ── Data Fetching ───────────────────────────────────────────────────────
 
 async function loadWorkspaces() {
-  if (state.activeWorkspaceId === 'default_ws' || (state.activeWorkspaceId && !state.activeWorkspaceId.includes('-'))) {
-    localStorage.removeItem('wpai_active_workspace');
-    state.activeWorkspaceId = null;
-  }
-
   let backendWs = [];
   try {
     backendWs = await apiFetch('/api/workspaces') || [];
@@ -142,19 +139,15 @@ async function loadWorkspaces() {
   });
   state.workspaces = Array.from(map.values());
 
-  if (state.workspaces.length === 0) {
-    await createWorkspace('General Workspace', 'Default workspace for documents, notes, and meeting logs');
-    return;
+  const exists = state.workspaces.some(w => w.id === state.activeWorkspaceId);
+  if (!exists) {
+    state.activeWorkspaceId = null;
   }
 
-  const exists = state.workspaces.some(w => w.id === state.activeWorkspaceId);
-  if (!exists || !state.activeWorkspaceId) {
-    selectWorkspace(state.workspaces[0].id);
-    return;
-  }
-  
   if (state.activeWorkspaceId) {
     await loadWorkspaceDetail(state.activeWorkspaceId);
+  } else {
+    state.activeWorkspaceDetail = null;
   }
   render();
 }
@@ -170,14 +163,14 @@ async function loadWorkspaceDetail(workspaceId) {
       const validWs = state.workspaces.find(w => w.id === workspaceId);
       if (!validWs) {
         localStorage.removeItem('wpai_active_workspace');
-        if (state.workspaces.length > 0) {
-          selectWorkspace(state.workspaces[0].id);
-          return;
-        }
+        state.activeWorkspaceId = null;
+        state.activeWorkspaceDetail = null;
+        render();
+        return;
       }
       detail = validWs || {
         id: workspaceId,
-        name: 'General Workspace',
+        name: 'Workspace',
         description: '',
         document_count: 0,
         meeting_count: 0,
@@ -199,11 +192,19 @@ async function loadWorkspaceDetail(workspaceId) {
 
 function selectWorkspace(workspaceId) {
   state.activeWorkspaceId = workspaceId;
-  localStorage.setItem('wpai_active_workspace', workspaceId);
   state.showWorkspaceDropdown = false;
   state.error = null;
   state.caseSummary = null;
   loadWorkspaceDetail(workspaceId);
+}
+
+function goToWorkspaceLandingPage() {
+  state.activeWorkspaceId = null;
+  state.activeWorkspaceDetail = null;
+  state.showWorkspaceDropdown = false;
+  state.error = null;
+  state.successMsg = null;
+  render();
 }
 
 async function createWorkspace(name, description) {
@@ -501,15 +502,19 @@ function stopStatusPolling() {
 }
 
 async function initAudioAndSession() {
+  const savedDev = localStorage.getItem('wpai_selected_audio_device');
   try {
     const devices = await invoke('list_audio_devices');
     if (Array.isArray(devices)) {
       state.audioDevices = devices;
-      if (devices.length > 0) state.selectedAudioDevice = devices[0];
+      if (devices.length > 0) {
+        const found = savedDev && devices.some(d => (typeof d === 'string' ? d : d.id) === savedDev);
+        state.selectedAudioDevice = found ? savedDev : (devices[0].id || devices[0]);
+      }
     }
   } catch (e) {
-    state.audioDevices = ['Default System Microphone'];
-    state.selectedAudioDevice = 'Default System Microphone';
+    state.audioDevices = [{ id: 'default', name: 'Default System Microphone', is_loopback: false }];
+    state.selectedAudioDevice = 'default';
   }
 
   try {
@@ -562,6 +567,7 @@ async function stopListening() {
       state.successMsg = '🎙 Session finalized! Processing transcription & extracting insights...';
       state.error = null;
     }
+    state.showPostRecordingPrompt = true;
     render();
 
     if (state.activeWorkspaceId) {
@@ -584,6 +590,35 @@ async function stopListening() {
     }
   } catch (e) {
     state.error = String(e);
+    render();
+  }
+}
+
+function closePostRecordingModal() {
+  state.showPostRecordingPrompt = false;
+  render();
+}
+
+async function handlePostRecordingFileUpload(file) {
+  state.showPostRecordingPrompt = false;
+  render();
+  if (file) {
+    await handleDocumentUpload(file);
+  }
+}
+
+function closeApiKeyPromptModal() {
+  state.showApiKeyPrompt = false;
+  localStorage.setItem('wpai_has_seen_api_key_prompt', 'true');
+  render();
+}
+
+async function saveApiKeyFromPrompt(key) {
+  state.showApiKeyPrompt = false;
+  localStorage.setItem('wpai_has_seen_api_key_prompt', 'true');
+  if (key && key.trim()) {
+    await saveGlobalSettings(key.trim(), undefined);
+  } else {
     render();
   }
 }
@@ -711,9 +746,20 @@ async function executeRagQuery() {
 
 async function init() {
   applyTheme(currentTheme);
+  state.activeWorkspaceId = null;
+  localStorage.removeItem('wpai_active_workspace');
   render();
   await initAudioAndSession();
   await loadGlobalSettings();
+
+  const hasSeenPrompt = localStorage.getItem('wpai_has_seen_api_key_prompt') === 'true';
+  if (!hasSeenPrompt) {
+    localStorage.setItem('wpai_has_seen_api_key_prompt', 'true');
+    if (!hasOpenAiKey()) {
+      state.showApiKeyPrompt = true;
+    }
+  }
+
   await loadWorkspaces();
   await loadMcpIntegrations();
 }
@@ -787,6 +833,9 @@ function renderHeader() {
 
           ${state.showWorkspaceDropdown ? `
             <div class="workspace-dropdown-menu">
+              <button class="dropdown-item" onclick="goToWorkspaceLandingPage()" style="border-bottom:1px solid var(--border-subtle);font-weight:600;">
+                <span>🏠 All Workspaces (Switch)</span>
+              </button>
               ${state.workspaces.map(w => `
                 <button class="dropdown-item ${w.id === state.activeWorkspaceId ? 'active' : ''}" onclick="selectWorkspace('${w.id}')">
                   <span>${w.name}</span>
@@ -1147,6 +1196,7 @@ function renderActionOps() {
     { tool_type: 'jira', display_name: 'Jira', icon: '🎫', description: 'Create & sync issues, user stories, and epics' },
     { tool_type: 'slack', display_name: 'Slack', icon: '💬', description: 'Post meeting digests & action item updates to channels' },
     { tool_type: 'google_calendar', display_name: 'Google Calendar', icon: '📅', description: 'Schedule follow-up meetings & calendar sync' },
+    { tool_type: 'teams_calendar', display_name: 'Microsoft Teams Calendar', icon: '🗓️', description: 'Schedule Teams meetings & Outlook calendar sync' },
     { tool_type: 'google_docs', display_name: 'Google Docs', icon: '📝', description: 'Export workspace notes, decisions, and briefs' },
     { tool_type: 'email', display_name: 'Email / SMTP', icon: '✉️', description: 'Dispatch executive summaries & action alerts' },
   ];
@@ -1158,10 +1208,10 @@ function renderActionOps() {
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
         <div>
           <h1 style="font-size:1.8rem;">ActionOps — Agentic Execution & 3-Stage Governance</h1>
-          <p style="color:var(--text-secondary);font-size:12px;">Human-in-the-loop task review, binding decisions, and Model Context Protocol (MCP) integrations</p>
+          <p style="color:var(--text-secondary);font-size:12px;">Human-in-the-loop task review, binding decisions, and Model Context Protocol (MCP) integrations. Action plans are auto-generated after each meeting recording; use re-generate to re-scan after adding new documents.</p>
         </div>
         <button class="btn-primary" style="width:auto;padding:8px 18px;" onclick="generateActionPlans()" ${state.actionPlansLoading ? 'disabled' : ''}>
-          ${state.actionPlansLoading ? '⏳ Planning AI Actions...' : '⚡ Generate Action Plans from Evidence'}
+          ${state.actionPlansLoading ? '⏳ Planning AI Actions...' : '⚡ Re-Generate Action Plans (scans all workspace evidence)'}
         </button>
       </div>
 
@@ -1267,8 +1317,8 @@ function renderActionOps() {
         <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));gap:14px;">
           ${available.map(tool => {
             const conn = connected.find(c => c.tool_type === tool.tool_type);
-            const isConn = Boolean(conn && conn.status !== 'disconnected');
-            const icon = tool.tool_type === 'jira' ? '🎫' : tool.tool_type === 'slack' ? '💬' : (tool.tool_type === 'google_calendar' || tool.tool_type === 'gcalendar') ? '📅' : (tool.tool_type === 'google_docs' || tool.tool_type === 'gdocs') ? '📝' : '✉️';
+            const isConn = Boolean(conn && conn.status === 'connected');
+            const icon = tool.tool_type === 'jira' ? '🎫' : tool.tool_type === 'slack' ? '💬' : (tool.tool_type === 'google_calendar' || tool.tool_type === 'gcalendar') ? '📅' : tool.tool_type === 'teams_calendar' ? '🗓️' : (tool.tool_type === 'google_docs' || tool.tool_type === 'gdocs') ? '📝' : '✉️';
 
             return `
               <div style="padding:14px;background-color:var(--bg-secondary);border:1px solid ${isConn ? 'var(--accent-emerald-border)' : 'var(--border-subtle)'};border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
@@ -1452,6 +1502,23 @@ function renderMcpModal() {
             <label>OAuth / Service Token</label>
             <input id="mcp-gcal-token" type="password" placeholder="Paste Google API Token" />
           </div>
+        ` : tool.tool_type === 'teams_calendar' ? `
+          <div class="form-group">
+            <label>Azure AD Application (Client) ID</label>
+            <input id="mcp-teams-client-id" type="text" placeholder="e.g. 00000000-0000-0000-0000-000000000000" value="${existing.client_id || ''}" />
+          </div>
+          <div class="form-group">
+            <label>Azure AD Directory (Tenant) ID</label>
+            <input id="mcp-teams-tenant-id" type="text" placeholder="e.g. 00000000-0000-0000-0000-000000000000" value="${existing.tenant_id || ''}" />
+          </div>
+          <div class="form-group">
+            <label>Organizer Outlook / Teams Email (Optional)</label>
+            <input id="mcp-teams-email" type="email" placeholder="user@company.onmicrosoft.com" value="${existing.user_email || ''}" />
+          </div>
+          <div class="form-group">
+            <label>Azure AD Client Secret or Access Token</label>
+            <input id="mcp-teams-token" type="password" placeholder="Client secret or access token" />
+          </div>
         ` : (tool.tool_type === 'gdocs' || tool.tool_type === 'google_docs') ? `
           <div class="form-group">
             <label>Target Folder ID (Optional)</label>
@@ -1495,6 +1562,13 @@ function renderMcpModal() {
             } else if (type === 'gcalendar' || type === 'google_calendar') {
               config = { calendar_id: document.getElementById('mcp-gcal-id')?.value || 'primary' };
               authConfig = document.getElementById('mcp-gcal-token')?.value || '';
+            } else if (type === 'teams_calendar') {
+              config = {
+                client_id: document.getElementById('mcp-teams-client-id')?.value || '',
+                tenant_id: document.getElementById('mcp-teams-tenant-id')?.value || '',
+                user_email: document.getElementById('mcp-teams-email')?.value || '',
+              };
+              authConfig = document.getElementById('mcp-teams-token')?.value || '';
             } else if (type === 'gdocs' || type === 'google_docs') {
               config = { folder_id: document.getElementById('mcp-gdocs-folder')?.value || '' };
               authConfig = document.getElementById('mcp-gdocs-token')?.value || '';
@@ -1568,8 +1642,12 @@ function renderSettingsModal() {
 
         <div class="form-group">
           <label>Audio Input Device</label>
-          <select id="setting-audio-device" class="form-select">
-            ${state.audioDevices.map(d => `<option value="${d}" ${d === state.selectedAudioDevice ? 'selected' : ''}>${d}</option>`).join('')}
+          <select id="setting-audio-device" class="form-select" onchange="state.selectedAudioDevice = this.value; localStorage.setItem('wpai_selected_audio_device', this.value);">
+            ${state.audioDevices.map(d => {
+              const id = typeof d === 'string' ? d : d.id;
+              const name = typeof d === 'string' ? d : (d.name || d.id);
+              return `<option value="${id}" ${id === state.selectedAudioDevice ? 'selected' : ''}>${name}</option>`;
+            }).join('')}
           </select>
         </div>
 
@@ -1593,9 +1671,200 @@ function renderSettingsModal() {
   `;
 }
 
+function renderWorkspaceLandingPage() {
+  const wsList = state.workspaces || [];
+  const logoSrc = currentTheme === 'dark' ? 'logo-w-dark.svg' : 'logo-w-light.svg';
+
+  return `
+    <header class="app-header">
+      <div class="brand-group">
+        <img src="${logoSrc}" class="brand-logo" alt="WorkPilot AI Logo" />
+        <span class="brand-title">WorkPilot AI</span>
+        <span class="brand-tag">Desktop</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:10px;">
+        <button class="theme-toggle-btn" onclick="openSettingsModal()" title="Global Settings & API Keys">
+          ${gearIconSvg}
+        </button>
+        <button class="theme-toggle-btn" onclick="toggleTheme()" title="Switch Theme">
+          ${currentTheme === 'dark' ? sunIconSvg : moonIconSvg}
+        </button>
+      </div>
+    </header>
+
+    <div class="container" style="max-width:960px;margin-top:20px;">
+      <div style="margin-bottom:32px;text-align:left;">
+        <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;background-color:var(--accent-emerald-bg);border:1px solid var(--accent-emerald-border);border-radius:20px;font-size:11px;font-weight:600;color:var(--accent-emerald);margin-bottom:12px;">
+          ✦ STEP 1: SELECT WORKSPACE
+        </div>
+        <h1 style="font-size:2.2rem;line-height:1.2;margin-bottom:8px;">Select a Workspace to Continue</h1>
+        <p style="color:var(--text-secondary);font-size:14px;max-width:620px;">
+          WorkPilot AI isolates audio recordings, document repositories, and agentic action workflows within workspaces. Choose an existing workspace or create a new one to begin.
+        </p>
+      </div>
+
+      ${wsList.length > 0 ? `
+        <div class="grid-3" style="gap:18px;margin-bottom:28px;">
+          ${wsList.map(ws => `
+            <div class="workspace-landing-card" onclick="selectWorkspace('${ws.id}')">
+              <div>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                  <span style="font-size:1.6rem;">📁</span>
+                  <span class="badge" style="font-size:10px;">WORKSPACE</span>
+                </div>
+                <h3 style="font-size:1.2rem;margin-bottom:6px;color:var(--text-primary);word-break:break-word;">${ws.name}</h3>
+                <p style="font-size:12px;color:var(--text-secondary);margin:0 0 16px 0;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
+                  ${ws.description || 'No description provided.'}
+                </p>
+              </div>
+
+              <div style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text-muted);margin-bottom:8px;">
+                  <span>📄 ${ws.document_count || 0} Docs</span>
+                  <span>🎙 ${ws.meeting_count || 0} Meetings</span>
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <span style="font-size:12px;font-weight:600;color:var(--text-primary);">Launch Workspace →</span>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+
+          <div class="workspace-landing-card create-new" onclick="openCreateWorkspaceModal()">
+            <div style="display:flex;flex-direction:column;align-items:center;gap:10px;">
+              <div style="width:42px;height:42px;border-radius:50%;background-color:var(--bg-secondary);display:flex;align-items:center;justify-content:center;font-size:1.5rem;">
+                +
+              </div>
+              <div style="font-weight:600;font-size:14px;color:var(--text-primary);">Create New Workspace</div>
+              <p style="font-size:11px;color:var(--text-muted);margin:0;">Start a fresh workspace for your team or project</p>
+            </div>
+          </div>
+        </div>
+      ` : `
+        <div class="app-card" style="text-align:center;padding:50px 30px;margin-bottom:28px;">
+          <div style="font-size:3rem;margin-bottom:14px;">📂</div>
+          <h2 style="font-size:1.5rem;margin-bottom:8px;">No Workspaces Found</h2>
+          <p style="color:var(--text-secondary);font-size:13px;max-width:440px;margin:0 auto 20px auto;">
+            You haven't created any workspaces yet. Create your first workspace to organize meetings, documents, and agentic action plans.
+          </p>
+          <button class="btn-primary" style="width:auto;padding:10px 24px;margin:0 auto;" onclick="openCreateWorkspaceModal()">
+            + Create Your First Workspace
+          </button>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function renderApiKeyPromptModal() {
+  if (!state.showApiKeyPrompt) return '';
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-card" style="max-width:520px;">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div style="width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#2563EB,#7C3AED);display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px;">
+              ⚡
+            </div>
+            <div>
+              <h3 class="modal-title" style="font-size:1.3rem;">Welcome to WorkPilot AI</h3>
+              <span style="font-size:11px;color:var(--text-muted);">Step 1: Configure OpenAI Intelligence</span>
+            </div>
+          </div>
+          <button class="close-btn" onclick="closeApiKeyPromptModal()">✕</button>
+        </div>
+
+        <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.5;">
+          WorkPilot AI runs audio capture and Whisper transcription locally on your device. To unlock AI action item extraction, executive meeting summaries, and workspace Q&A, please connect your OpenAI API Key.
+        </p>
+
+        <div class="form-group" style="margin-top:6px;">
+          <label style="font-weight:600;font-size:12px;">OpenAI API Key</label>
+          <input id="prompt-openai-key" type="password" placeholder="sk-proj-..." style="font-family:monospace;" />
+          <span style="font-size:11px;color:var(--text-muted);display:block;margin-top:4px;">
+            Your key stays local on your machine (~/WorkPilotAI/config.json) and is never shared.
+          </span>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;border-top:1px solid var(--border-subtle);padding-top:14px;">
+          <button class="btn-secondary" style="width:auto;padding:8px 16px;" onclick="closeApiKeyPromptModal()">
+            Skip for Now
+          </button>
+          <button class="btn-primary" style="width:auto;padding:8px 22px;" onclick="
+            const key = document.getElementById('prompt-openai-key')?.value || '';
+            saveApiKeyFromPrompt(key);
+          ">
+            Save & Continue →
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderPostRecordingModal() {
+  if (!state.showPostRecordingPrompt) return '';
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-card" style="max-width:500px;">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="font-size:1.8rem;">🎙️</span>
+            <div>
+              <h3 class="modal-title" style="font-size:1.3rem;">Meeting Recording Saved!</h3>
+              <span style="font-size:11px;color:var(--text-muted);">Post-Meeting Context Enrichment</span>
+            </div>
+          </div>
+          <button class="close-btn" onclick="closePostRecordingModal()">✕</button>
+        </div>
+
+        <p style="font-size:13px;color:var(--text-secondary);margin:0;line-height:1.5;">
+          Do you have any documents related to this meeting (e.g. presentation slides, project briefs, PRDs, or specs)?
+        </p>
+        <p style="font-size:12px;color:var(--text-muted);margin:0;line-height:1.4;">
+          Uploading documents now enables WorkPilot AI to correlate meeting discussions with documentation and propose actionable next steps with high confidence.
+        </p>
+
+        <input type="file" id="post-recording-file-input" accept=".pdf,.docx,.pptx,.txt" style="display:none;" onchange="handlePostRecordingFileUpload(this.files[0])" />
+
+        <div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:12px;border-top:1px solid var(--border-subtle);padding-top:14px;">
+          <button class="btn-secondary" style="width:auto;padding:8px 16px;" onclick="closePostRecordingModal()">
+            No, Continue Processing →
+          </button>
+          <button class="btn-primary" style="width:auto;padding:8px 20px;" onclick="document.getElementById('post-recording-file-input').click()">
+            📄 Upload Related Document
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 // ── Main Render Pipeline ──────────────────────────────────────────────────
 
 function render() {
+  if (!state.activeWorkspaceId) {
+    app.innerHTML = `
+      ${renderWorkspaceLandingPage()}
+      ${state.error ? `
+        <div class="container" style="padding-bottom:0;">
+          <div class="error" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <span>${state.error}</span>
+          </div>
+        </div>
+      ` : ''}
+      ${state.successMsg ? `<div class="container" style="padding-bottom:0;"><div class="success-message">${state.successMsg}</div></div>` : ''}
+      ${renderCreateWorkspaceModal()}
+      ${renderSettingsModal()}
+      ${renderApiKeyPromptModal()}
+      <footer class="companion-footer">
+        <span class="footer-version">WorkPilot AI Desktop v1.2.0</span>
+      </footer>
+    `;
+    return;
+  }
+
   app.innerHTML = `
     ${renderHeader()}
     ${state.error ? `
@@ -1626,9 +1895,11 @@ function render() {
     ${renderSettingsModal()}
     ${renderMcpModal()}
     ${renderInspectPayloadModal()}
+    ${renderApiKeyPromptModal()}
+    ${renderPostRecordingModal()}
 
     <footer class="companion-footer">
-      <span class="footer-version">WorkPilot AI Desktop v1.0.0</span>
+      <span class="footer-version">WorkPilot AI Desktop v1.2.0</span>
     </footer>
   `;
 }
@@ -1639,11 +1910,16 @@ window.render = render;
 window.setView = setView;
 window.selectWorkspace = selectWorkspace;
 window.createWorkspace = createWorkspace;
+window.goToWorkspaceLandingPage = goToWorkspaceLandingPage;
 window.toggleWorkspaceDropdown = toggleWorkspaceDropdown;
 window.openCreateWorkspaceModal = openCreateWorkspaceModal;
 window.closeCreateWorkspaceModal = closeCreateWorkspaceModal;
 window.openSettingsModal = openSettingsModal;
 window.closeSettingsModal = closeSettingsModal;
+window.closeApiKeyPromptModal = closeApiKeyPromptModal;
+window.saveApiKeyFromPrompt = saveApiKeyFromPrompt;
+window.closePostRecordingModal = closePostRecordingModal;
+window.handlePostRecordingFileUpload = handlePostRecordingFileUpload;
 window.openMcpConnectModal = openMcpConnectModal;
 window.closeMcpConnectModal = closeMcpConnectModal;
 window.connectMcpTool = connectMcpTool;
@@ -1665,3 +1941,4 @@ window.toggleTheme = toggleTheme;
 
 // Boot application
 init();
+

@@ -149,7 +149,7 @@ app.include_router(device_auth_router)
 async def root():
     return {
         "name": "WorkPilot AI",
-        "version": "1.0.0",
+        "version": "1.2.0",
         "status": "running",
         "mode": "local",
         "data_dir": settings.data_dir,
