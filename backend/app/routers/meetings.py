@@ -6,7 +6,7 @@ from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Source, TranscriptSegment, SourceType, SourceStatus
+from app.models import Source, TranscriptSegment, SourceType, SourceStatus, Workspace
 from app.schemas import (
     SourceResponse, MeetingTranscribeRequest, MeetingExtractActionsRequest,
     MeetingSummaryResponse, TranscriptSegmentResponse,
@@ -28,6 +28,8 @@ async def upload_meeting(
     db: Session = Depends(get_db),
 ):
     """Upload a meeting audio file (WAV, MP3, M4A, OGG, WebM) or pre-recorded audio."""
+    if not db.query(Workspace.id).filter(Workspace.id == workspace_id).first():
+        raise HTTPException(status_code=404, detail="Workspace not found")
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Empty file")
@@ -66,7 +68,7 @@ async def upload_meeting(
 
 
 @router.post("/transcribe")
-async def transcribe_meeting(
+def transcribe_meeting(
     request: MeetingTranscribeRequest,
     db: Session = Depends(get_db),
 ):

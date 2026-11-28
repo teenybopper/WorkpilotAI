@@ -6,7 +6,7 @@ from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Source, SourceType, SourceStatus
+from app.models import Source, SourceType, SourceStatus, Workspace
 from app.schemas import (
     SourceResponse, DocumentExtractRequest, DocumentCompareRequest,
     DocumentQueryRequest, DocumentQueryResponse,
@@ -28,6 +28,8 @@ async def upload_document(
     db: Session = Depends(get_db),
 ):
     """Upload a document file (PDF, DOCX, PPTX) to a workspace."""
+    if not db.query(Workspace.id).filter(Workspace.id == workspace_id).first():
+        raise HTTPException(status_code=404, detail="Workspace not found")
     # Read file content
     content = await file.read()
     if not content:

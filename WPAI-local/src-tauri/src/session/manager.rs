@@ -8,7 +8,6 @@
 //! 5. Send keep-alive every 15 seconds
 //! 6. Finalize session on stop
 
-use crate::audio::capture::{DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS};
 use crate::upload::chunker::CHUNK_DURATION_SECS;
 use crate::upload::uploader;
 use log::{info, error};
@@ -44,6 +43,7 @@ struct ActiveSessionResources {
     capture_backend: Option<Box<dyn crate::audio::AudioCaptureBackend>>,
     sample_buffer: Option<crate::audio::SampleBuffer>,
     chunk_task: Option<tokio::task::JoinHandle<()>>,
+    chunk_stop: Option<tokio::sync::oneshot::Sender<()>>,
     keepalive_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -53,6 +53,7 @@ static RESOURCES: once_cell::sync::Lazy<Arc<Mutex<ActiveSessionResources>>> =
             capture_backend: None,
             sample_buffer: None,
             chunk_task: None,
+            chunk_stop: None,
             keepalive_task: None,
         }))
     });
@@ -124,6 +125,7 @@ pub async fn start_listening(
     let chunk_sample_rate = capture_config.sample_rate;
     let chunk_channels = capture_config.channels;
 
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
     let chunk_handle = tokio::spawn(async move {
         use crate::upload::chunker::AudioChunker;
         use crate::upload::retry::{RetryConfig, OfflineBuffer};
@@ -135,7 +137,12 @@ pub async fn start_listening(
         let mut offline_buffer = OfflineBuffer::new();
 
         loop {
-            interval.tick().await;
+            // On stop, drain what's left through this same chunker so indices and
+            // sample rate stay consistent, then flush the final partial chunk.
+            let stopping = tokio::select! {
+                _ = interval.tick() => false,
+                _ = &mut stop_rx => true,
+            };
 
             let mut samples = Vec::new();
             if let Ok(mut buf) = sample_buffer_clone.lock() {
@@ -162,6 +169,17 @@ pub async fn start_listening(
                     }
                 }
             }
+
+            if stopping {
+                if let Some(final_chunk) = chunker.flush() {
+                    if perform_upload_with_retry(&session_id_clone, final_chunk, &retry_config, &mut offline_buffer).await {
+                        if let Ok(mut s) = SESSION.lock() {
+                            s.chunks_sent += 1;
+                        }
+                    }
+                }
+                break;
+            }
         }
     });
 
@@ -181,6 +199,7 @@ pub async fn start_listening(
         res.capture_backend = Some(backend);
         res.sample_buffer = Some(sample_buffer);
         res.chunk_task = Some(chunk_handle);
+        res.chunk_stop = Some(stop_tx);
         res.keepalive_task = Some(keepalive_handle);
     }
 
@@ -215,14 +234,15 @@ pub async fn stop_listening() -> Result<SessionState, String> {
 
     // 1. Release active capture resources
     let mut capture_backend = None;
-    let mut sample_buffer = None;
     let mut chunk_task = None;
+    let mut chunk_stop = None;
     let mut keepalive_task = None;
 
     if let Ok(mut res) = RESOURCES.lock() {
         capture_backend = res.capture_backend.take();
-        sample_buffer = res.sample_buffer.take();
+        res.sample_buffer.take();
         chunk_task = res.chunk_task.take();
+        chunk_stop = res.chunk_stop.take();
         keepalive_task = res.keepalive_task.take();
     }
 
@@ -238,27 +258,13 @@ pub async fn stop_listening() -> Result<SessionState, String> {
         task.abort();
     }
 
-    // Stop periodic chunking task
+    // 2. Ask the chunking task to drain + flush the remaining audio, and wait for it
+    if let Some(tx) = chunk_stop {
+        let _ = tx.send(());
+    }
     if let Some(task) = chunk_task {
-        task.abort();
-    }
-
-    // 2. Flush remaining audio samples as a final partial chunk
-    let mut remaining_samples = Vec::new();
-    if let Some(buf) = sample_buffer {
-        if let Ok(mut lock) = buf.lock() {
-            remaining_samples = std::mem::take(&mut *lock);
-        }
-    }
-
-    if !remaining_samples.is_empty() {
-        use crate::upload::chunker::AudioChunker;
-        let mut chunker = AudioChunker::new(DEFAULT_SAMPLE_RATE, DEFAULT_CHANNELS);
-        chunker.push_samples(&remaining_samples);
-        if let Some(final_chunk) = chunker.flush() {
-            let retry_config = crate::upload::retry::RetryConfig::default();
-            let mut offline_buffer = crate::upload::retry::OfflineBuffer::new();
-            perform_upload_with_retry(&session_id, final_chunk, &retry_config, &mut offline_buffer).await;
+        if let Err(e) = task.await {
+            error!("Chunking task ended abnormally: {}", e);
         }
     }
 

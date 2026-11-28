@@ -1,6 +1,8 @@
 """Workspace API router — workspace management, cross-source Q&A, case summaries."""
 
 import uuid
+
+import openai
 import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -148,7 +150,12 @@ async def get_case_summary(
     db: Session = Depends(get_db),
 ):
     """Generate a comprehensive case summary for the workspace."""
-    result = generate_case_summary(workspace_id, db)
+    try:
+        result = generate_case_summary(workspace_id, db)
+    except ValueError as e:  # e.g. OpenAI key not configured
+        raise HTTPException(status_code=400, detail=str(e))
+    except openai.OpenAIError as e:  # quota, auth, network
+        raise HTTPException(status_code=502, detail=f"LLM request failed: {e}")
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result

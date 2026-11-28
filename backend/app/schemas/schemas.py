@@ -276,6 +276,8 @@ class MeetingSessionCreate(BaseModel):
     workspace_id: UUID
     capture_mode: MeetingCaptureModeEnum
     title: Optional[str] = None
+    platform: Optional[str] = None
+    meeting_url: Optional[str] = None
     consent_given: bool = False
 
 

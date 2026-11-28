@@ -33,7 +33,12 @@ def _source_dir(workspace_id: str, source_id: str) -> str:
 def save_file(workspace_id: str, source_id: str, filename: str, content: bytes) -> str:
     """Save a file to local storage. Returns the relative storage path."""
     directory = _source_dir(workspace_id, source_id)
+    # Client-supplied names must never escape the source dir (e.g. "../../.bashrc").
+    filename = os.path.basename((filename or "").replace("\\", "/")) or "upload.bin"
     filepath = os.path.join(directory, filename)
+    root = os.path.realpath(settings.files_dir)
+    if os.path.commonpath([root, os.path.realpath(filepath)]) != root:
+        raise ValueError("Invalid storage path")
     with open(filepath, "wb") as f:
         f.write(content)
 

@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey, JSON, Enum as SAEnum, BigInteger
 )
 from sqlalchemy.orm import relationship
+from sqlalchemy.types import TypeDecorator
 from app.database import Base
 import enum
 
@@ -102,12 +103,22 @@ def _uuid_str():
     return str(uuid.uuid4())
 
 
+class StrUUID(TypeDecorator):
+    """VARCHAR(36) id column that also accepts uuid.UUID values (routers type ids as UUID)."""
+
+    impl = String(36)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else str(value)
+
+
 # ── User (Single Local User) ────────────────────────────────────────────
 
 class User(Base):
     __tablename__ = "users"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
     email = Column(String(255), unique=True, nullable=True)
     name = Column(String(255), nullable=False, default="Local User")
     settings_json = Column(JSON, nullable=True, default={})
@@ -124,10 +135,10 @@ class User(Base):
 class Workspace(Base):
     __tablename__ = "workspaces"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
-    owner_id = Column(String(36), ForeignKey("users.id"), nullable=False)
+    owner_id = Column(StrUUID, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -150,8 +161,8 @@ class Workspace(Base):
 class Source(Base):
     __tablename__ = "sources"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
     source_type = Column(SAEnum(SourceType), nullable=False)
     filename = Column(String(512), nullable=False)
     storage_path = Column(String(1024), nullable=False)
@@ -178,8 +189,8 @@ class Source(Base):
 class DocumentVersion(Base):
     __tablename__ = "document_versions"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=False)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=False)
     version_num = Column(Integer, default=1, nullable=False)
     extracted_text = Column(Text, nullable=True)
     sections_json = Column(JSON, nullable=True)
@@ -195,8 +206,8 @@ class DocumentVersion(Base):
 class Speaker(Base):
     __tablename__ = "speakers"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
     name = Column(String(255), nullable=True)
     email = Column(String(255), nullable=True)
     label = Column(String(64), nullable=True)
@@ -209,9 +220,9 @@ class Speaker(Base):
 class TranscriptSegment(Base):
     __tablename__ = "transcript_segments"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=False)
-    speaker_id = Column(String(36), ForeignKey("speakers.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=False)
+    speaker_id = Column(StrUUID, ForeignKey("speakers.id"), nullable=True)
     speaker_label = Column(String(64), nullable=True)
     start_time = Column(Float, nullable=True)
     end_time = Column(Float, nullable=True)
@@ -226,8 +237,8 @@ class TranscriptSegment(Base):
 class Entity(Base):
     __tablename__ = "entities"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=False)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=False)
     entity_type = Column(String(64), nullable=False)
     value = Column(Text, nullable=False)
     context = Column(Text, nullable=True)
@@ -242,9 +253,9 @@ class Entity(Base):
 class Task(Base):
     __tablename__ = "tasks"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=True)
     text = Column(Text, nullable=False)
     owner = Column(String(255), nullable=True)
     due_date = Column(DateTime, nullable=True)
@@ -263,9 +274,9 @@ class Task(Base):
 class Decision(Base):
     __tablename__ = "decisions"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=True)
     text = Column(Text, nullable=False)
     approver = Column(String(255), nullable=True)
     confidence = Column(Float, nullable=True)
@@ -281,9 +292,9 @@ class Decision(Base):
 class RiskFlag(Base):
     __tablename__ = "risk_flags"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=True)
     text = Column(Text, nullable=False)
     severity = Column(SAEnum(RiskSeverity), default=RiskSeverity.MEDIUM)
     evidence_text = Column(Text, nullable=True)
@@ -297,9 +308,9 @@ class RiskFlag(Base):
 class MeetingRequest(Base):
     __tablename__ = "meeting_requests"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=True)
     title = Column(String(255), nullable=False)
     participants = Column(Text, nullable=True)
     proposed_time = Column(String(255), nullable=True)
@@ -318,9 +329,9 @@ class MeetingRequest(Base):
 class MeetingSession(Base):
     __tablename__ = "meeting_sessions"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=True)
     capture_mode = Column(SAEnum(MeetingCaptureMode), nullable=False)
     status = Column(SAEnum(SessionStatus), default=SessionStatus.PENDING, nullable=False)
     platform = Column(String(64), nullable=True)
@@ -343,8 +354,8 @@ class MeetingSession(Base):
 class ConnectedTool(Base):
     __tablename__ = "connected_tools"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    user_id = Column(StrUUID, ForeignKey("users.id"), nullable=False)
     tool_type = Column(String(64), nullable=False)
     display_name = Column(String(255), nullable=False)
     auth_config_encrypted = Column(Text, nullable=True)
@@ -365,10 +376,10 @@ class ActionItem(Base):
     """A proposed action extracted from meetings — notes, tasks, follow-ups."""
     __tablename__ = "action_items"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=True)
-    target_tool_id = Column(String(36), ForeignKey("connected_tools.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=True)
+    target_tool_id = Column(StrUUID, ForeignKey("connected_tools.id"), nullable=True)
     action_type = Column(SAEnum(ActionType), nullable=False)
     severity = Column(SAEnum(ActionSeverity), default=ActionSeverity.HEAVY, nullable=False)
     title = Column(String(512), nullable=False)
@@ -383,7 +394,7 @@ class ActionItem(Base):
         SAEnum(ApprovalStatus), default=ApprovalStatus.PENDING_APPROVAL, nullable=False
     )
     rejection_reason = Column(Text, nullable=True)
-    trace_id = Column(String(36), default=_uuid_str)
+    trace_id = Column(StrUUID, default=_uuid_str)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -411,8 +422,8 @@ class ActionItem(Base):
 class ActionExecution(Base):
     __tablename__ = "action_executions"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    action_item_id = Column(String(36), ForeignKey("action_items.id"), nullable=False)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    action_item_id = Column(StrUUID, ForeignKey("action_items.id"), nullable=False)
     status = Column(String(32), nullable=False)
     request_json = Column(JSON, nullable=True)
     response_json = Column(JSON, nullable=True)
@@ -428,12 +439,12 @@ class ActionExecution(Base):
 class ActivityLog(Base):
     __tablename__ = "activity_log"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    user_id = Column(String(36), ForeignKey("users.id"), nullable=True)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    user_id = Column(StrUUID, ForeignKey("users.id"), nullable=True)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=True)
     action_type = Column(String(128), nullable=False)
     entity_type = Column(String(64), nullable=True)
-    entity_id = Column(String(36), nullable=True)
+    entity_id = Column(StrUUID, nullable=True)
     title = Column(String(512), nullable=True)
     description = Column(Text, nullable=True)
     metadata_json = Column(JSON, nullable=True, default={})
@@ -445,16 +456,16 @@ class ActivityLog(Base):
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
-    workspace_id = Column(String(36), ForeignKey("workspaces.id"), nullable=True)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
+    workspace_id = Column(StrUUID, ForeignKey("workspaces.id"), nullable=True)
     actor = Column(String(255), nullable=True)
     action = Column(String(128), nullable=False)
     entity_type = Column(String(64), nullable=True)
-    entity_id = Column(String(36), nullable=True)
+    entity_id = Column(StrUUID, nullable=True)
     detail = Column(Text, nullable=True)
     before_state = Column(JSON, nullable=True)
     after_state = Column(JSON, nullable=True)
-    trace_id = Column(String(36), nullable=True)
+    trace_id = Column(StrUUID, nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow)
 
     workspace = relationship("Workspace", back_populates="audit_events")
@@ -463,10 +474,10 @@ class AuditEvent(Base):
 class EvidenceLink(Base):
     __tablename__ = "evidence_links"
 
-    id = Column(String(36), primary_key=True, default=_uuid_str)
+    id = Column(StrUUID, primary_key=True, default=_uuid_str)
     entity_type = Column(String(64), nullable=False)
-    entity_id = Column(String(36), nullable=False)
-    source_id = Column(String(36), ForeignKey("sources.id"), nullable=False)
+    entity_id = Column(StrUUID, nullable=False)
+    source_id = Column(StrUUID, ForeignKey("sources.id"), nullable=False)
     evidence_text = Column(Text, nullable=True)
     evidence_location = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

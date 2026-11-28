@@ -6,6 +6,12 @@ const { invoke } = window.__TAURI__?.core || { invoke: async () => ({}) };
 const app = document.getElementById('app');
 
 const BACKEND_URL = window.location.hostname === 'localhost' ? 'http://localhost:8000' : 'http://127.0.0.1:8000';
+const APP_VERSION = '1.3.0';
+
+// Everything rendered via innerHTML that comes from users, files or the LLM must go through esc():
+// the window exposes Tauri invoke, so injected markup would be code execution.
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 
 let state = {
   workspaces: [],
@@ -102,8 +108,8 @@ setInterval(checkBackendHealth, 10000);
 async function apiFetch(endpoint, options = {}) {
   try {
     const res = await fetch(`${BACKEND_URL}${endpoint}`, {
-      headers: { 'Content-Type': 'application/json', ...options.headers },
       ...options,
+      headers: { 'Content-Type': 'application/json', ...options.headers },
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
@@ -362,7 +368,8 @@ async function connectMcpTool(toolType, displayName, config, authConfig) {
   }
 }
 
-async function disconnectMcpTool(toolId, toolName) {
+async function disconnectMcpTool(toolId) {
+  const toolName = state.connectedMcpTools.find(t => t.id === toolId)?.display_name;
   try {
     state.mcpLoading = true;
     await apiFetch(`/api/integrations/${toolId}`, { method: 'DELETE' });
@@ -482,9 +489,9 @@ function startStatusPolling() {
     try {
       const status = await invoke('get_session_status');
       if (status) {
-        const prevChunks = state.sessionStatus?.chunks_sent || 0;
+        const prev = state.sessionStatus || {};
         state.sessionStatus = status;
-        if (status.chunks_sent !== prevChunks || status.status !== state.sessionStatus?.status) {
+        if (status.chunks_sent !== prev.chunks_sent || status.status !== prev.status) {
           render();
         }
       }
@@ -581,7 +588,7 @@ async function stopListening() {
           clearInterval(pollMeetingResult);
           state.sessionStatus = { status: 'idle', chunks_sent: 0 };
           if (hasOpenAiKey()) {
-            state.successMsg = '✅ Meeting audio transcribed and indexed into workspace!';
+            state.successMsg = '✅ Meeting saved to workspace. Transcription & insights continue in the background.';
             setTimeout(() => { state.successMsg = null; render(); }, 4000);
           }
           render();
@@ -702,9 +709,17 @@ async function handleMeetingUpload(file) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.detail || `Upload failed with status ${res.status}`);
     }
-    state.successMsg = `Meeting recording "${file.name}" uploaded for transcription!`;
+    const source = await res.json();
+    state.successMsg = `Meeting recording "${file.name}" uploaded — transcribing locally...`;
     await loadWorkspaceDetail(state.activeWorkspaceId);
-    setTimeout(() => { state.successMsg = null; render(); }, 3000);
+    const wsId = state.activeWorkspaceId;
+    apiFetch('/api/meetings/transcribe', { method: 'POST', body: JSON.stringify({ source_id: source.id }) })
+      .then(() => { state.successMsg = `Transcription complete for "${file.name}".`; })
+      .catch((err) => { state.error = `Transcription Error: ${err.message}`; })
+      .finally(() => {
+        if (state.activeWorkspaceId === wsId) loadWorkspaceDetail(wsId);
+        setTimeout(() => { state.successMsg = null; render(); }, 4000);
+      });
   } catch (e) {
     state.error = `Meeting Upload Error: ${e.message}`;
   } finally {
@@ -782,6 +797,7 @@ function openCreateWorkspaceModal() {
   state.showWorkspaceDropdown = false;
   state.showCreateWorkspaceModal = true;
   render();
+  document.getElementById('modal-ws-name')?.focus();
 }
 
 function closeCreateWorkspaceModal() {
@@ -812,7 +828,7 @@ function setView(viewName) {
 
 function renderHeader() {
   const logoSrc = currentTheme === 'dark' ? 'logo-w-dark.svg' : 'logo-w-light.svg';
-  const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId) || state.workspaces[0];
+  const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
 
   return `
     <header class="app-header">
@@ -824,7 +840,7 @@ function renderHeader() {
         <div class="workspace-selector-container" style="display:flex;align-items:center;gap:6px;">
           <button class="workspace-selector-btn" onclick="toggleWorkspaceDropdown()">
             ${folderIconSvg}
-            <span>${activeWs ? activeWs.name : 'Select Workspace...'}</span>
+            <span>${activeWs ? esc(activeWs.name) : 'Select Workspace...'}</span>
             <span style="font-size:10px;opacity:0.6;">▼</span>
           </button>
           <button class="btn-primary" style="padding:4px 10px;font-size:12px;width:auto;" onclick="openCreateWorkspaceModal()">
@@ -838,7 +854,7 @@ function renderHeader() {
               </button>
               ${state.workspaces.map(w => `
                 <button class="dropdown-item ${w.id === state.activeWorkspaceId ? 'active' : ''}" onclick="selectWorkspace('${w.id}')">
-                  <span>${w.name}</span>
+                  <span>${esc(w.name)}</span>
                   <span style="font-size:11px;color:var(--text-muted);">${w.source_count || 0} items</span>
                 </button>
               `).join('')}
@@ -851,6 +867,7 @@ function renderHeader() {
       </div>
 
       <div style="display:flex;align-items:center;gap:10px;">
+        ${renderBackendStatus()}
         <button class="theme-toggle-btn" onclick="openSettingsModal()" title="Global Settings & API Keys">
           ${gearIconSvg}
         </button>
@@ -888,8 +905,8 @@ function renderDashboard() {
     <div class="container">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
         <div>
-          <h1 style="font-size:1.8rem;">${detail?.name || 'Workspace Dashboard'}</h1>
-          <p style="color:var(--text-secondary);font-size:12px;">${detail?.description || 'Active workspace overview and quick actions'}</p>
+          <h1 style="font-size:1.8rem;">${esc(detail?.name || 'Workspace Dashboard')}</h1>
+          <p style="color:var(--text-secondary);font-size:12px;">${esc(detail?.description || 'Active workspace overview and quick actions')}</p>
         </div>
         <div style="display:flex;gap:10px;">
           <button class="btn-secondary" onclick="generateCaseSummary()">
@@ -930,13 +947,13 @@ function renderDashboard() {
             </div>
             <span class="badge badge-emerald">AI Case Brief</span>
           </div>
-          <p style="font-size:13px;line-height:1.6;color:var(--text-primary);margin-bottom:14px;white-space:pre-wrap;">${summary.summary || 'Workspace case summary synthesized.'}</p>
+          <p style="font-size:13px;line-height:1.6;color:var(--text-primary);margin-bottom:14px;white-space:pre-wrap;">${esc(summary.summary || 'Workspace case summary synthesized.')}</p>
           
           ${summary.key_findings && summary.key_findings.length > 0 ? `
             <div style="margin-bottom:12px;">
               <span style="font-weight:600;font-size:12px;color:var(--text-secondary);display:block;margin-bottom:6px;">Key Findings:</span>
               <ul style="padding-left:20px;font-size:12px;color:var(--text-primary);line-height:1.5;">
-                ${summary.key_findings.map(f => `<li>${f}</li>`).join('')}
+                ${summary.key_findings.map(f => `<li>${esc(f)}</li>`).join('')}
               </ul>
             </div>
           ` : ''}
@@ -945,7 +962,7 @@ function renderDashboard() {
             <div style="padding:10px 12px;background-color:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.25);border-radius:10px;margin-top:10px;">
               <span style="font-weight:600;font-size:12px;color:var(--accent-red);display:block;margin-bottom:4px;">⚠️ Detected Cross-Source Conflicts:</span>
               <ul style="padding-left:20px;font-size:11px;color:var(--accent-red);line-height:1.4;">
-                ${summary.conflicts.map(c => `<li>${c}</li>`).join('')}
+                ${summary.conflicts.map(c => `<li>${esc(c)}</li>`).join('')}
               </ul>
             </div>
           ` : ''}
@@ -999,13 +1016,13 @@ function renderDashboard() {
                   <div style="display:flex;align-items:center;gap:12px;">
                     <span style="font-size:1.3rem;">${icon}</span>
                     <div>
-                      <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${name}</div>
+                      <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${esc(name)}</div>
                       <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
-                        ${s.source_type.toUpperCase()} · ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}
+                        ${esc((s.source_type || '').toUpperCase())} · ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}
                       </div>
                     </div>
                   </div>
-                  <span class="badge ${statusBadgeClass}">${s.status ? s.status.toUpperCase() : 'READY'}</span>
+                  <span class="badge ${statusBadgeClass}">${s.status ? esc(s.status.toUpperCase()) : 'READY'}</span>
                 </div>
               `;
             }).join('')}
@@ -1033,15 +1050,15 @@ function renderDocOps() {
       <div class="app-card" style="margin-bottom:24px;">
         <h3 style="font-size:1.1rem;margin-bottom:10px;">Ask Workspace Intelligence</h3>
         <div class="search-bar-group">
-          <input id="rag-query-input" class="search-input" type="text" placeholder="e.g. What are the key contract deadlines and deliverables mentioned?" value="${state.ragQuery}" oninput="state.ragQuery = this.value;" />
-          <button class="btn-primary" style="width:auto;" onclick="executeRagQuery()">Ask AI</button>
+          <input id="rag-query-input" class="search-input" type="text" placeholder="e.g. What are the key contract deadlines and deliverables mentioned?" value="${esc(state.ragQuery)}" oninput="state.ragQuery = this.value;" onkeydown="if (event.key === 'Enter') executeRagQuery();" />
+          <button class="btn-primary" style="width:auto;" onclick="executeRagQuery()" ${state.ragLoading ? 'disabled' : ''}>Ask AI</button>
         </div>
 
         ${state.ragLoading ? `<div class="center"><div class="spinner"></div></div>` : ''}
         ${state.ragResults ? `
           <div style="margin-top:16px;padding:16px;background-color:var(--bg-secondary);border-radius:12px;">
             <h4 style="font-size:1rem;margin-bottom:8px;">AI Synthesized Answer</h4>
-            <p style="font-size:13px;line-height:1.6;color:var(--text-primary);white-space:pre-wrap;">${state.ragResults.answer || 'No specific answer found.'}</p>
+            <p style="font-size:13px;line-height:1.6;color:var(--text-primary);white-space:pre-wrap;">${esc(state.ragResults.answer || 'No specific answer found.')}</p>
           </div>
         ` : ''}
       </div>
@@ -1078,7 +1095,7 @@ function renderDocOps() {
                     <div style="display:flex;align-items:center;gap:10px;">
                       <span>📄</span>
                       <div>
-                        <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${name}</div>
+                        <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${esc(name)}</div>
                         <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Added ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}</div>
                       </div>
                     </div>
@@ -1086,7 +1103,7 @@ function renderDocOps() {
                       <button class="btn-secondary" style="padding:3px 8px;font-size:11px;width:auto;" onclick="extractDocumentEntities('${d.id}')" ${isExtracting ? 'disabled' : ''}>
                         ${isExtracting ? '⏳ Extracting...' : '🔍 Parse Docling'}
                       </button>
-                      <span class="badge ${statusBadgeClass}">${d.status ? d.status.toUpperCase() : 'READY'}</span>
+                      <span class="badge ${statusBadgeClass}">${d.status ? esc(d.status.toUpperCase()) : 'READY'}</span>
                     </div>
                   </div>
                 `;
@@ -1167,13 +1184,13 @@ function renderMeetOps() {
                   <div style="display:flex;align-items:center;gap:12px;">
                     <span style="font-size:1.3rem;">🎙</span>
                     <div>
-                      <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${name}</div>
+                      <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${esc(name)}</div>
                       <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
                         ${dateStr} ${sizeStr ? `· ${sizeStr}` : ''}
                       </div>
                     </div>
                   </div>
-                  <span class="badge ${statusBadgeClass}">${m.status ? m.status.toUpperCase() : 'READY'}</span>
+                  <span class="badge ${statusBadgeClass}">${m.status ? esc(m.status.toUpperCase()) : 'READY'}</span>
                 </div>
               `;
             }).join('')}
@@ -1210,8 +1227,8 @@ function renderActionOps() {
           <h1 style="font-size:1.8rem;">ActionOps — Agentic Execution & 3-Stage Governance</h1>
           <p style="color:var(--text-secondary);font-size:12px;">Human-in-the-loop task review, binding decisions, and Model Context Protocol (MCP) integrations. Action plans are auto-generated after each meeting recording; use re-generate to re-scan after adding new documents.</p>
         </div>
-        <button class="btn-primary" style="width:auto;padding:8px 18px;" onclick="generateActionPlans()" ${state.actionPlansLoading ? 'disabled' : ''}>
-          ${state.actionPlansLoading ? '⏳ Planning AI Actions...' : '⚡ Re-Generate Action Plans (scans all workspace evidence)'}
+        <button class="btn-primary" style="width:auto;padding:8px 18px;" onclick="generateActionPlans()" title="Scans all workspace evidence" ${state.actionPlansLoading ? 'disabled' : ''}>
+          ${state.actionPlansLoading ? '⏳ Planning AI Actions...' : '⚡ Re-Generate Action Plans'}
         </button>
       </div>
 
@@ -1256,7 +1273,7 @@ function renderActionOps() {
 
           <div style="display:flex;flex-direction:column;gap:12px;">
             ${plans.map(p => {
-              const sev = (p.severity || 'light').toLowerCase();
+              const sev = (p.risk_level || p.severity || 'light').toLowerCase();
               const isHeavy = sev === 'heavy' || sev === 'high';
               const isMedium = sev === 'medium';
               const sevBadge = isHeavy ? 'badge-red' : isMedium ? 'badge-amber' : 'badge-emerald';
@@ -1271,20 +1288,20 @@ function renderActionOps() {
                     <div>
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
                         <span class="badge ${sevBadge}" style="font-size:10px;">${sevLabel}</span>
-                        <span style="font-weight:700;font-size:14px;color:var(--text-primary);">${p.title}</span>
+                        <span style="font-weight:700;font-size:14px;color:var(--text-primary);">${esc(p.title)}</span>
                       </div>
-                      <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.4;">${p.description || 'Proposed action'}</p>
+                      <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.4;">${esc(p.description || 'Proposed action')}</p>
                     </div>
-                    <span class="badge ${isExecuted ? 'badge-emerald' : isRejected ? 'badge-red' : ''}">${p.approval_state ? p.approval_state.toUpperCase() : 'PROPOSED'}</span>
+                    <span class="badge ${isExecuted ? 'badge-emerald' : isRejected ? 'badge-red' : ''}">${p.approval_state ? esc(p.approval_state.toUpperCase()) : 'PROPOSED'}</span>
                   </div>
 
-                  ${p.owner ? `<div style="font-size:11px;color:var(--text-muted);">Assigned Owner: <strong>${p.owner}</strong> · Confidence: ${(p.confidence * 100).toFixed(0)}%</div>` : ''}
+                  ${p.owner ? `<div style="font-size:11px;color:var(--text-muted);">Assigned Owner: <strong>${esc(p.owner)}</strong>${p.confidence != null ? ` · Confidence: ${(p.confidence * 100).toFixed(0)}%` : ''}</div>` : ''}
 
                   <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:6px;border-top:1px solid var(--border-subtle);padding-top:8px;">
                     ${isExecuted ? `
                       <span style="font-size:12px;color:var(--accent-emerald);font-weight:600;">✓ Executed via MCP Adapter</span>
                     ` : isRejected ? `
-                      <span style="font-size:12px;color:var(--accent-red);">✗ Rejected (${p.rejection_reason || 'By user'})</span>
+                      <span style="font-size:12px;color:var(--accent-red);">✗ Rejected (${esc(p.rejection_reason || 'By user')})</span>
                     ` : isHeavy ? `
                       <button class="btn-secondary" style="padding:5px 12px;font-size:11px;width:auto;" onclick="rejectAction('${p.id}')">Reject</button>
                       <button class="btn-primary" style="padding:5px 14px;font-size:11px;width:auto;background-color:#7C3AED;border-color:#7C3AED;" onclick="openInspectPayloadModal('${p.id}')">
@@ -1326,18 +1343,18 @@ function renderActionOps() {
                   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
                     <div style="display:flex;align-items:center;gap:8px;">
                       <span style="font-size:1.4rem;">${icon}</span>
-                      <span style="font-weight:700;font-size:14px;">${tool.display_name}</span>
+                      <span style="font-weight:700;font-size:14px;">${esc(tool.display_name)}</span>
                     </div>
                     <span class="badge ${isConn ? 'badge-emerald' : ''}">${isConn ? 'CONNECTED' : 'DISCONNECTED'}</span>
                   </div>
-                  <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.4;">${tool.description || 'Enterprise tool connector'}</p>
+                  <p style="font-size:12px;color:var(--text-secondary);margin:0;line-height:1.4;">${esc(tool.description || 'Enterprise tool connector')}</p>
                 </div>
                 <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
                   ${isConn ? `
                     <button class="btn-secondary" style="padding:4px 10px;font-size:11px;width:auto;" onclick="openMcpConnectModal('${tool.tool_type}')">Configure</button>
-                    <button class="btn-danger" style="padding:4px 10px;font-size:11px;width:auto;" onclick="disconnectMcpTool('${conn.id}', '${tool.display_name}')">Disconnect</button>
+                    <button class="btn-danger" style="padding:4px 10px;font-size:11px;width:auto;" onclick="disconnectMcpTool('${esc(conn.id)}')">Disconnect</button>
                   ` : `
-                    <button class="btn-primary" style="padding:4px 12px;font-size:11px;width:auto;" onclick="openMcpConnectModal('${tool.tool_type}')">+ Connect ${tool.display_name}</button>
+                    <button class="btn-primary" style="padding:4px 12px;font-size:11px;width:auto;" onclick="openMcpConnectModal('${tool.tool_type}')">+ Connect ${esc(tool.display_name)}</button>
                   `}
                 </div>
               </div>
@@ -1362,12 +1379,12 @@ function renderActionOps() {
                 return `
                   <div style="padding:12px;background-color:var(--bg-secondary);border-radius:12px;display:flex;flex-direction:column;gap:6px;">
                     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-                      <span style="font-weight:600;font-size:13px;color:var(--text-primary);">${taskText}</span>
-                      <span class="badge ${t.status === 'completed' || t.status === 'done' ? 'badge-emerald' : 'badge-amber'}">${t.status || 'PENDING'}</span>
+                      <span style="font-weight:600;font-size:13px;color:var(--text-primary);">${esc(taskText)}</span>
+                      <span class="badge ${t.status === 'completed' || t.status === 'done' ? 'badge-emerald' : 'badge-amber'}">${esc(t.status || 'PENDING')}</span>
                     </div>
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
                       <span style="font-size:11px;color:var(--text-muted);">
-                        Assignee: ${t.owner || 'Unassigned'} · Due: ${t.due_date ? new Date(t.due_date).toLocaleDateString() : 'N/A'}
+                        Assignee: ${esc(t.owner || 'Unassigned')} · Due: ${t.due_date ? new Date(t.due_date).toLocaleDateString() : 'N/A'}
                       </span>
                       ${connectedTypes.has('jira') ? `
                         <button class="btn-primary" style="padding:2px 8px;font-size:10px;width:auto;" onclick="generateActionPlans()">Plan Action</button>
@@ -1391,9 +1408,9 @@ function renderActionOps() {
                 const decText = d.text || d.decision || 'Decision';
                 return `
                   <div style="padding:12px;background-color:var(--bg-secondary);border-radius:12px;">
-                    <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${decText}</div>
+                    <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${esc(decText)}</div>
                     <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">
-                      ${d.approver ? `Approved by ${d.approver} · ` : ''}Logged on ${d.created_at ? new Date(d.created_at).toLocaleDateString() : 'Recent'}
+                      ${d.approver ? `Approved by ${esc(d.approver)} · ` : ''}Logged on ${d.created_at ? new Date(d.created_at).toLocaleDateString() : 'Recent'}
                     </div>
                   </div>
                 `;
@@ -1425,19 +1442,19 @@ function renderInspectPayloadModal() {
         </div>
 
         <div style="margin-bottom:14px;">
-          <span style="font-size:13px;font-weight:600;color:var(--text-primary);display:block;margin-bottom:2px;">${plan.title}</span>
-          <p style="font-size:12px;color:var(--text-secondary);margin:0;">${plan.description || ''}</p>
+          <span style="font-size:13px;font-weight:600;color:var(--text-primary);display:block;margin-bottom:2px;">${esc(plan.title)}</span>
+          <p style="font-size:12px;color:var(--text-secondary);margin:0;">${esc(plan.description || '')}</p>
         </div>
 
         <div class="form-group">
           <label>Proposed Agent Action Payload (JSON)</label>
-          <pre style="padding:12px;background-color:#18181B;color:#F4F4F5;border-radius:10px;font-size:11px;font-family:monospace;overflow-x:auto;max-height:200px;">${JSON.stringify(plan.payload || {
+          <pre style="padding:12px;background-color:#18181B;color:#F4F4F5;border-radius:10px;font-size:11px;font-family:monospace;overflow-x:auto;max-height:200px;">${esc(JSON.stringify(plan.payload || {
             action_type: plan.action_type,
             title: plan.title,
             description: plan.description,
             owner: plan.owner,
             target_tool: plan.target_tool_id ? 'Connected MCP Tool' : 'Jira / Slack'
-          }, null, 2)}</pre>
+          }, null, 2))}</pre>
         </div>
 
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
@@ -1460,25 +1477,25 @@ function renderMcpModal() {
     <div class="modal-backdrop">
       <div class="modal-card" style="max-width:520px;">
         <div class="modal-header">
-          <h3 class="modal-title">Connect ${tool.display_name}</h3>
+          <h3 class="modal-title">Connect ${esc(tool.display_name)}</h3>
           <button class="close-btn" onclick="closeMcpConnectModal()">✕</button>
         </div>
         <p style="font-size:12px;color:var(--text-secondary);margin-bottom:16px;">
-          Configure your credentials for ${tool.display_name} to enable automated action item dispatch and synchronization.
+          Configure your credentials for ${esc(tool.display_name)} to enable automated action item dispatch and synchronization.
         </p>
 
         ${tool.tool_type === 'jira' ? `
           <div class="form-group">
             <label>Jira Instance URL</label>
-            <input id="mcp-jira-url" type="url" placeholder="https://yourorg.atlassian.net" value="${existing.base_url || ''}" />
+            <input id="mcp-jira-url" type="url" placeholder="https://yourorg.atlassian.net" value="${esc(existing.base_url || '')}" />
           </div>
           <div class="form-group">
             <label>Default Project Key</label>
-            <input id="mcp-jira-project" type="text" placeholder="e.g. PROJ or ENG" value="${existing.project_key || ''}" />
+            <input id="mcp-jira-project" type="text" placeholder="e.g. PROJ or ENG" value="${esc(existing.project_key || '')}" />
           </div>
           <div class="form-group">
             <label>Jira Account Email</label>
-            <input id="mcp-jira-email" type="email" placeholder="user@company.com" value="${existing.email || ''}" />
+            <input id="mcp-jira-email" type="email" placeholder="user@company.com" value="${esc(existing.email || '')}" />
           </div>
           <div class="form-group">
             <label>Jira API Token</label>
@@ -1491,12 +1508,12 @@ function renderMcpModal() {
           </div>
           <div class="form-group">
             <label>Default Channel</label>
-            <input id="mcp-slack-channel" type="text" placeholder="#general or C12345678" value="${existing.channel || ''}" />
+            <input id="mcp-slack-channel" type="text" placeholder="#general or C12345678" value="${esc(existing.channel || '')}" />
           </div>
         ` : (tool.tool_type === 'gcalendar' || tool.tool_type === 'google_calendar') ? `
           <div class="form-group">
             <label>Google Calendar ID</label>
-            <input id="mcp-gcal-id" type="text" placeholder="primary or calendar-id@group.calendar.google.com" value="${existing.calendar_id || 'primary'}" />
+            <input id="mcp-gcal-id" type="text" placeholder="primary or calendar-id@group.calendar.google.com" value="${esc(existing.calendar_id || 'primary')}" />
           </div>
           <div class="form-group">
             <label>OAuth / Service Token</label>
@@ -1505,15 +1522,15 @@ function renderMcpModal() {
         ` : tool.tool_type === 'teams_calendar' ? `
           <div class="form-group">
             <label>Azure AD Application (Client) ID</label>
-            <input id="mcp-teams-client-id" type="text" placeholder="e.g. 00000000-0000-0000-0000-000000000000" value="${existing.client_id || ''}" />
+            <input id="mcp-teams-client-id" type="text" placeholder="e.g. 00000000-0000-0000-0000-000000000000" value="${esc(existing.client_id || '')}" />
           </div>
           <div class="form-group">
             <label>Azure AD Directory (Tenant) ID</label>
-            <input id="mcp-teams-tenant-id" type="text" placeholder="e.g. 00000000-0000-0000-0000-000000000000" value="${existing.tenant_id || ''}" />
+            <input id="mcp-teams-tenant-id" type="text" placeholder="e.g. 00000000-0000-0000-0000-000000000000" value="${esc(existing.tenant_id || '')}" />
           </div>
           <div class="form-group">
             <label>Organizer Outlook / Teams Email (Optional)</label>
-            <input id="mcp-teams-email" type="email" placeholder="user@company.onmicrosoft.com" value="${existing.user_email || ''}" />
+            <input id="mcp-teams-email" type="email" placeholder="user@company.onmicrosoft.com" value="${esc(existing.user_email || '')}" />
           </div>
           <div class="form-group">
             <label>Azure AD Client Secret or Access Token</label>
@@ -1522,7 +1539,7 @@ function renderMcpModal() {
         ` : (tool.tool_type === 'gdocs' || tool.tool_type === 'google_docs') ? `
           <div class="form-group">
             <label>Target Folder ID (Optional)</label>
-            <input id="mcp-gdocs-folder" type="text" placeholder="Google Drive Folder ID" value="${existing.folder_id || ''}" />
+            <input id="mcp-gdocs-folder" type="text" placeholder="Google Drive Folder ID" value="${esc(existing.folder_id || '')}" />
           </div>
           <div class="form-group">
             <label>OAuth / Service Token</label>
@@ -1531,11 +1548,11 @@ function renderMcpModal() {
         ` : `
           <div class="form-group">
             <label>SMTP Host</label>
-            <input id="mcp-smtp-host" type="text" placeholder="smtp.gmail.com" value="${existing.host || ''}" />
+            <input id="mcp-smtp-host" type="text" placeholder="smtp.gmail.com" value="${esc(existing.host || '')}" />
           </div>
           <div class="form-group">
             <label>SMTP Username / Sender Email</label>
-            <input id="mcp-smtp-user" type="email" placeholder="you@company.com" value="${existing.username || ''}" />
+            <input id="mcp-smtp-user" type="email" placeholder="you@company.com" value="${esc(existing.username || '')}" />
           </div>
           <div class="form-group">
             <label>SMTP Password / App Password</label>
@@ -1548,7 +1565,7 @@ function renderMcpModal() {
           <button class="btn-primary" style="width:auto;padding:8px 20px;" onclick="
             let config = {};
             let authConfig = '';
-            const type = '${tool.tool_type}';
+            const type = state.selectedMcpTool.tool_type;
             if (type === 'jira') {
               config = {
                 base_url: document.getElementById('mcp-jira-url')?.value || '',
@@ -1579,7 +1596,7 @@ function renderMcpModal() {
               };
               authConfig = document.getElementById('mcp-smtp-pass')?.value || '';
             }
-            connectMcpTool(type, '${tool.display_name}', config, authConfig);
+            connectMcpTool(type, state.selectedMcpTool.display_name, config, authConfig);
           ">Save & Connect</button>
         </div>
       </div>
@@ -1598,7 +1615,7 @@ function renderCreateWorkspaceModal() {
         </div>
         <div class="form-group">
           <label>Workspace Name</label>
-          <input id="modal-ws-name" type="text" placeholder="e.g. Marketing Campaign 2026" />
+          <input id="modal-ws-name" type="text" placeholder="e.g. Marketing Campaign 2026" autofocus onkeydown="if (event.key === 'Enter') document.getElementById('modal-ws-create').click();" />
         </div>
         <div class="form-group">
           <label>Description</label>
@@ -1606,7 +1623,7 @@ function renderCreateWorkspaceModal() {
         </div>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px;">
           <button class="btn-secondary" onclick="state.showCreateWorkspaceModal = false; render();">Cancel</button>
-          <button class="btn-primary" style="width:auto;padding:8px 20px;" onclick="
+          <button id="modal-ws-create" class="btn-primary" style="width:auto;padding:8px 20px;" onclick="
             const name = document.getElementById('modal-ws-name').value;
             const desc = document.getElementById('modal-ws-desc').value;
             createWorkspace(name, desc);
@@ -1646,7 +1663,7 @@ function renderSettingsModal() {
             ${state.audioDevices.map(d => {
               const id = typeof d === 'string' ? d : d.id;
               const name = typeof d === 'string' ? d : (d.name || d.id);
-              return `<option value="${id}" ${id === state.selectedAudioDevice ? 'selected' : ''}>${name}</option>`;
+              return `<option value="${esc(id)}" ${id === state.selectedAudioDevice ? 'selected' : ''}>${esc(name)}</option>`;
             }).join('')}
           </select>
         </div>
@@ -1684,6 +1701,7 @@ function renderWorkspaceLandingPage() {
       </div>
 
       <div style="display:flex;align-items:center;gap:10px;">
+        ${renderBackendStatus()}
         <button class="theme-toggle-btn" onclick="openSettingsModal()" title="Global Settings & API Keys">
           ${gearIconSvg}
         </button>
@@ -1713,9 +1731,9 @@ function renderWorkspaceLandingPage() {
                   <span style="font-size:1.6rem;">📁</span>
                   <span class="badge" style="font-size:10px;">WORKSPACE</span>
                 </div>
-                <h3 style="font-size:1.2rem;margin-bottom:6px;color:var(--text-primary);word-break:break-word;">${ws.name}</h3>
+                <h3 style="font-size:1.2rem;margin-bottom:6px;color:var(--text-primary);word-break:break-word;">${esc(ws.name)}</h3>
                 <p style="font-size:12px;color:var(--text-secondary);margin:0 0 16px 0;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
-                  ${ws.description || 'No description provided.'}
+                  ${esc(ws.description || 'No description provided.')}
                 </p>
               </div>
 
@@ -1841,6 +1859,24 @@ function renderPostRecordingModal() {
   `;
 }
 
+function renderBackendStatus() {
+  const online = state.backendOnline;
+  return `<span class="backend-status ${online ? 'online' : 'offline'}" title="${online ? 'Local engine reachable on port 8000' : 'Local engine not reachable — AI features unavailable'}">
+    <span class="backend-status-dot"></span>${online ? 'Engine online' : 'Engine offline'}
+  </span>`;
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (state.showInspectPayloadModal) closeInspectPayloadModal();
+  else if (state.showMcpConnectModal) closeMcpConnectModal();
+  else if (state.showCreateWorkspaceModal) closeCreateWorkspaceModal();
+  else if (state.showSettingsModal) closeSettingsModal();
+  else if (state.showPostRecordingPrompt) closePostRecordingModal();
+  else if (state.showApiKeyPrompt) closeApiKeyPromptModal();
+  else if (state.showWorkspaceDropdown) toggleWorkspaceDropdown();
+});
+
 // ── Main Render Pipeline ──────────────────────────────────────────────────
 
 function render() {
@@ -1850,16 +1886,16 @@ function render() {
       ${state.error ? `
         <div class="container" style="padding-bottom:0;">
           <div class="error" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-            <span>${state.error}</span>
+            <span>${esc(state.error)}</span>
           </div>
         </div>
       ` : ''}
-      ${state.successMsg ? `<div class="container" style="padding-bottom:0;"><div class="success-message">${state.successMsg}</div></div>` : ''}
+      ${state.successMsg ? `<div class="container" style="padding-bottom:0;"><div class="success-message">${esc(state.successMsg)}</div></div>` : ''}
       ${renderCreateWorkspaceModal()}
       ${renderSettingsModal()}
       ${renderApiKeyPromptModal()}
       <footer class="companion-footer">
-        <span class="footer-version">WorkPilot AI Desktop v1.2.0</span>
+        <span class="footer-version">WorkPilot AI Desktop v${APP_VERSION}</span>
       </footer>
     `;
     return;
@@ -1870,7 +1906,7 @@ function render() {
     ${state.error ? `
       <div class="container" style="padding-bottom:0;">
         <div class="error" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <span>${state.error}</span>
+          <span>${esc(state.error)}</span>
           <div style="display:flex;gap:8px;align-items:center;">
             ${state.error.toLowerCase().includes('api key') || state.error.toLowerCase().includes('openai') ? `
               <button class="btn-primary" style="width:auto;padding:4px 12px;font-size:12px;white-space:nowrap;" onclick="openSettingsModal()">Open Settings</button>
@@ -1882,7 +1918,7 @@ function render() {
         </div>
       </div>
     ` : ''}
-    ${state.successMsg ? `<div class="container" style="padding-bottom:0;"><div class="success-message">${state.successMsg}</div></div>` : ''}
+    ${state.successMsg ? `<div class="container" style="padding-bottom:0;"><div class="success-message">${esc(state.successMsg)}</div></div>` : ''}
 
     <main style="flex:1;display:flex;flex-direction:column;">
       ${state.view === 'dashboard' ? renderDashboard() : ''}
@@ -1899,7 +1935,7 @@ function render() {
     ${renderPostRecordingModal()}
 
     <footer class="companion-footer">
-      <span class="footer-version">WorkPilot AI Desktop v1.2.0</span>
+      <span class="footer-version">WorkPilot AI Desktop v${APP_VERSION}</span>
     </footer>
   `;
 }

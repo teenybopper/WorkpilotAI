@@ -936,3 +936,23 @@ html.dark .tab-btn:hover {
 
 
 
+
+/* Local engine status pill */
+.backend-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.backend-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--accent-red);
+}
+.backend-status.online .backend-status-dot { background-color: var(--accent-emerald); }

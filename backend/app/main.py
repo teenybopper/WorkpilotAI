@@ -84,7 +84,7 @@ app = FastAPI(
 # ── CORS middleware — allows all local browser & desktop origins ────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://.*|tauri://.*",
+    allow_origin_regex=r"^(tauri://localhost|https?://tauri\.localhost|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

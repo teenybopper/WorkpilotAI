@@ -52,7 +52,7 @@ async def list_actions(
     """List action plans for a workspace, optionally filtered by state."""
     query = db.query(ActionItem).filter(ActionItem.workspace_id == str(workspace_id))
     if approval_state:
-        query = query.filter(ActionItem.approval_state == ApprovalStatus(approval_state))
+        query = query.filter(ActionItem.approval_status == ApprovalStatus(approval_state))
     plans = query.order_by(ActionItem.created_at.desc()).all()
     return _serialize_plans(plans)
 
